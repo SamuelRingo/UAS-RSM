@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+html_content = """<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -29,15 +29,25 @@
       -webkit-tap-highlight-color: transparent;
     }
 
+    /* CRITICAL: Must be transparent so MindAR's z-index:-2 camera <video> shows through */
     html, body {
       margin: 0;
       padding: 0;
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #09090b;
+      background: transparent !important;
       font-family: var(--font-sans);
       color: var(--ink-main);
+    }
+
+    a-scene, .a-canvas {
+      background: transparent !important;
+    }
+
+    /* Hide A-Frame VR/AR corner button so it never overlaps the bottom modal */
+    .a-enter-vr, .a-enter-ar, .a-orientation-modal {
+      display: none !important;
     }
 
     /* Top Telemetry Strip */
@@ -139,7 +149,7 @@
       align-items: flex-end;
       justify-content: center;
       padding: 18px;
-      background: linear-gradient(to top, rgba(0,0,0,0.65) 0%, rgba(0,0,0,0.12) 55%, rgba(0,0,0,0.25) 100%);
+      background: linear-gradient(to top, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.0) 55%);
       pointer-events: auto;
       transition: opacity 0.25s ease;
     }
@@ -426,12 +436,13 @@
     </div>
   </div>
 
-  <!-- A-Frame + MindAR Scene (Tuned OneEuroFilter for low jitter) -->
+  <!-- A-Frame + MindAR Scene (Transparent WebGL canvas + Tuned OneEuroFilter) -->
   <a-scene
     mindar-image="imageTargetSrc: ./targets.mind; filterMinCF: 0.0001; filterBeta: 0.001; warmupTolerance: 4; missTolerance: 10; uiScanning: no; uiLoading: no;"
     color-space="sRGB"
-    renderer="colorManagement: true; physicallyCorrectLights: true; antialias: true;"
+    renderer="alpha: true; colorManagement: true; physicallyCorrectLights: true; antialias: true;"
     vr-mode-ui="enabled: false"
+    xr-mode-ui="enabled: false"
     device-orientation-permission-ui="enabled: false"
   >
     <a-camera position="0 0 0" look-controls="enabled: false" cursor="rayOrigin: mouse; fuse: false;" raycaster="objects: .clickable"></a-camera>
@@ -449,16 +460,16 @@
       <!-- 1. STATIONARY HOLOGRAPHIC STATUS WINDOW (Anchored to top edge of A4 paper) -->
       <a-plane
         id="holo-status-plane"
-        position="0 0.345 0.145"
-        rotation="62 0 0"
+        position="0 0.345 0.135"
+        rotation="76 0 0"
         width="0.64"
         height="0.16"
         material="shader: flat; transparent: true; opacity: 0.94; side: double;"
       ></a-plane>
       <!-- Thin holographic frame border around status window -->
       <a-box
-        position="0 0.345 0.142"
-        rotation="62 0 0"
+        position="0 0.345 0.132"
+        rotation="76 0 0"
         width="0.652"
         height="0.172"
         depth="0.004"
@@ -473,7 +484,7 @@
       >
         <a-plane
           id="title-3d-plane"
-          rotation="55 0 0"
+          rotation="62 0 0"
           width="0.58"
           height="0.18"
           material="shader: flat; transparent: true; side: double;"
@@ -1172,7 +1183,7 @@
         hpBg.setAttribute('width', '0.042');
         hpBg.setAttribute('height', '0.006');
         hpBg.setAttribute('position', '0 0 0.032');
-        hpBg.setAttribute('rotation', '55 0 0');
+        hpBg.setAttribute('rotation', '62 0 0');
         hpBg.setAttribute('material', 'shader: flat; color: #09090b; side: double;');
         el.appendChild(hpBg);
 
@@ -1180,7 +1191,7 @@
         hpFill.setAttribute('width', '0.040');
         hpFill.setAttribute('height', '0.004');
         hpFill.setAttribute('position', '0 0 0.033');
-        hpFill.setAttribute('rotation', '55 0 0');
+        hpFill.setAttribute('rotation', '62 0 0');
         hpFill.setAttribute('material', `shader: flat; color: ${spec.armored ? '#ef4444' : '#10b981'}; side: double;`);
         el.appendChild(hpFill);
 
@@ -1491,3 +1502,9 @@
   </script>
 </body>
 </html>
+"""
+
+with open("index.html", "w", encoding="utf-8") as f:
+    f.write(html_content.strip() + "\n")
+
+print("Updated index.html:", len(html_content), "bytes")
