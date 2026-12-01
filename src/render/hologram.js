@@ -1,6 +1,6 @@
 /**
  * AEGIS-AR status hologram (Priority 3: raised & enlarged tactical HUD panel).
- * Redraws its 1024x256 canvas texture only when displayed values change (§3.7).
+ * Redraws its 1024x256 canvas texture only when displayed values change.
  */
 import * as THREE from 'three';
 import { STRINGS as S } from '../ui/strings.js';
@@ -18,8 +18,7 @@ export function buildHologram(boardRoot) {
   texture.encoding = THREE.sRGBEncoding;
 
   const group = new THREE.Group();
-  // Raised higher off the desk (+Z = 0.165) and pushed slightly behind top border (+Y = 0.365)
-  // so it never clips turrets or enemies while remaining legible from a seated angle.
+  // Raised higher off the desk (+Z = 0.165) and set along the top margin (+Y = 0.365)
   group.position.set(0, 0.365, 0.165);
   group.rotation.x = THREE.MathUtils.degToRad(68);
   boardRoot.add(group);
@@ -36,7 +35,7 @@ export function buildHologram(boardRoot) {
   const mesh = new THREE.Mesh(geo, mat);
   group.add(mesh);
 
-  // Subtle holographic projector emitter bar beneath the floating panel
+  // Holographic projector emitter bar beneath the floating panel
   const baseGeo = new THREE.BoxGeometry(0.46, 0.008, 0.006);
   const baseMat = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
@@ -52,7 +51,6 @@ export function buildHologram(boardRoot) {
   function renderFrame(ctx2d, hearts) {
     ctx2d.clearRect(0, 0, CANVAS_W, CANVAS_H);
 
-    // Translucent dark slate backing with subtle scanlines
     ctx2d.fillStyle = 'rgba(8, 16, 26, 0.78)';
     ctx2d.fillRect(0, 0, CANVAS_W, CANVAS_H);
 
@@ -61,7 +59,6 @@ export function buildHologram(boardRoot) {
       ctx2d.fillRect(4, y, CANVAS_W - 8, 2);
     }
 
-    // Outer frame + corner accent brackets
     const accent = hearts <= 1 ? '#f87171' : '#38bdf8';
     ctx2d.strokeStyle = accent;
     ctx2d.lineWidth = 4;
@@ -89,7 +86,6 @@ export function buildHologram(boardRoot) {
 
     renderFrame(ctx, info.hearts);
 
-    // Top row: Sector title + Phase badge
     ctx.fillStyle = '#f8fafc';
     ctx.font = 'bold 52px monospace';
     ctx.fillText(info.levelTitle, 32, 74);
@@ -100,7 +96,6 @@ export function buildHologram(boardRoot) {
     ctx.fillText(`// ${info.phase}`, CANVAS_W - 32, 72);
     ctx.textAlign = 'left';
 
-    // Bottom row: Hearts, Timer, and Enemy Counter
     ctx.fillStyle = info.hearts <= 1 ? '#f87171' : '#e8f1fa';
     ctx.font = 'bold 42px monospace';
     ctx.fillText(S.heartsLabel(info.hearts), 32, 154);

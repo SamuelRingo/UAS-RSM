@@ -18,6 +18,26 @@ const TURRET_ACCENTS = {
 };
 
 /**
+ * Normalizes padPositions whether loadPads() returns an object map { 0: { x, y }, ... }
+ * or an array [{ id: 0, x, y }, ...].
+ */
+function normalizePadEntries(padPositions) {
+  if (!padPositions) return [];
+  if (Array.isArray(padPositions)) {
+    return padPositions.map((p, idx) => ({
+      id: Number(p?.id ?? idx),
+      x: p.x,
+      y: p.y,
+    }));
+  }
+  return Object.entries(padPositions).map(([key, pos]) => ({
+    id: Number(pos?.id ?? key),
+    x: pos.x,
+    y: pos.y,
+  }));
+}
+
+/**
  * Builds the 3D Spawn Gate portal at W0, oriented along the first path segment.
  */
 function buildSpawnGate(boardRoot, w0, w1, disposables) {
@@ -90,7 +110,7 @@ function buildPathMesh(boardRoot, waypoints, disposables) {
     opacity: 0.45,
   });
   const chevronGeo = new THREE.ConeGeometry(0.007, 0.014, 3);
-  chevronGeo.rotateZ(-Math.PI / 2); // point +X along segment direction
+  chevronGeo.rotateZ(-Math.PI / 2);
   const chevronMat = new THREE.MeshBasicMaterial({
     color: 0xf87171,
     transparent: true,
@@ -121,7 +141,6 @@ function buildPathMesh(boardRoot, waypoints, disposables) {
     seg.receiveShadow = true;
     pathGroup.add(seg);
 
-    // Subtle edge guide rails
     const railGeo = new THREE.BoxGeometry(len, 0.0018, 0.003);
     disposables.push(railGeo);
     const nx = -dy / len;
@@ -140,7 +159,6 @@ function buildPathMesh(boardRoot, waypoints, disposables) {
     totalLen += len;
   }
 
-  // Animated flow chevrons marching continuously from W0 to core
   const chevrons = [];
   const chevronCount = Math.max(8, Math.floor(totalLen / 0.095));
   for (let i = 0; i < chevronCount; i++) {
@@ -154,9 +172,7 @@ function buildPathMesh(boardRoot, waypoints, disposables) {
 }
 
 /**
- * Builds an upgraded 2-piece composite turret visual for a pad:
- *  - Armored dark-steel base collar + glowing accent ring
- *  - Distinct articulated top head (spire, cryo emitter, or twin-barrel cannon)
+ * Builds an upgraded 2-piece composite turret visual for a pad.
  */
 function buildCompositeTurrets(padGroup, disposables) {
   const armorMat = new THREE.MeshStandardMaterial({
@@ -189,17 +205,14 @@ function buildCompositeTurrets(padGroup, disposables) {
   const collarGeo = new THREE.CylinderGeometry(0.022, 0.028, 0.014, 12);
   collarGeo.rotateX(Math.PI / 2);
 
-  // PULSE: tall prism spire + floating focus halo
   const pulseSpireGeo = new THREE.ConeGeometry(0.015, 0.042, 6);
   pulseSpireGeo.rotateX(Math.PI / 2);
   const pulseHaloGeo = new THREE.TorusGeometry(0.016, 0.0022, 8, 20);
 
-  // CRYO: central core column + tilted cryogenic emitter ring
   const cryoCoreGeo = new THREE.CylinderGeometry(0.01, 0.013, 0.032, 8);
   cryoCoreGeo.rotateX(Math.PI / 2);
   const cryoRingGeo = new THREE.TorusGeometry(0.02, 0.004, 10, 20);
 
-  // CANNON: heavy armored turret block + twin forward barrels
   const cannonHeadGeo = new THREE.BoxGeometry(0.028, 0.026, 0.022);
   const barrelGeo = new THREE.CylinderGeometry(0.0035, 0.004, 0.026, 8);
   barrelGeo.rotateZ(Math.PI / 2);
@@ -257,23 +270,20 @@ function buildCompositeTurrets(padGroup, disposables) {
 }
 
 /**
- * Builds the 3D board meshes onto boardRoot:
- *  - Spawn Gate at waypoints[0]
- *  - Path trench + animated directional chevrons
- *  - Deployable turret pads (with 2-piece composite turret silhouettes)
- *  - AEGIS Core crystal + dual counter-rotating shield rings at waypoints[last]
+ * Builds the 3D board meshes onto boardRoot.
  */
 export function buildBoard(boardRoot, waypoints, padPositions, activePadIds) {
   const disposables = [];
-  const activeSet = new Set(activePadIds);
+  const activeSet = new Set(activePadIds || []);
+  const padEntries = normalizePadEntries(padPositions);
 
   // 1. Spawn Gate at W0
-  const spawnGate = waypoints.length >= 2
+  const spawnGate = waypoints && waypoints.length >= 2
     ? buildSpawnGate(boardRoot, waypoints[0], waypoints[1], disposables)
     : null;
 
   // 2. Enemy path + animated chevrons
-  const pathVisual = buildPathMesh(boardRoot, waypoints, disposables);
+  const pathVisual = buildPathMesh(boardRoot, waypoints || [], disposables);
 
   // 3. Turret pads
   const pads = {};
@@ -286,7 +296,7 @@ export function buildBoard(boardRoot, waypoints, padPositions, activePadIds) {
   const hitMat = new THREE.MeshBasicMaterial({ visible: false });
   disposables.push(padGeo, rimGeo, hitGeo, hitMat);
 
-  for (const pad of padPositions) {
+  for (const pad of padEntries) {
     const padGroup = new THREE.Group();
     padGroup.position.set(pad.x, pad.y, 0);
     boardRoot.add(padGroup);
@@ -386,7 +396,7 @@ export function buildBoard(boardRoot, waypoints, padPositions, activePadIds) {
   };
 }
 
-/** Triggers a visual recoil kick when a turret fires (called from main.js). */
+/** Triggers a visual recoil kick when a turret fires. */
 export function triggerPadFireAnim(padVisual) {
   if (!padVisual) return;
   padVisual.recoil = 1.0;
@@ -415,7 +425,6 @@ export function setPadVisualState(padVisual, { type, locked, reconfig }, dt = 0)
     padVisual.rimMat.opacity = 0.75;
   }
 
-  // Subtle idle animations & firing recoil decay
   if (padVisual.recoil > 0) {
     padVisual.recoil = Math.max(0, padVisual.recoil - dt * 6.5);
   }
@@ -447,17 +456,15 @@ export function updateCoreVisual(core, hearts, dt, board = null) {
 
   if (!board) return;
 
-  // Pulse the Spawn Gate ring
   if (board.spawnGate) {
     const pulse = 0.92 + 0.1 * Math.sin(performance.now() * 0.006);
     board.spawnGate.ring.scale.setScalar(pulse);
     board.spawnGate.coreMat.opacity = 0.24 + 0.14 * Math.sin(performance.now() * 0.006);
   }
 
-  // March chevrons along the path segments toward the AEGIS Core
   const pv = board.pathVisual;
   if (pv && pv.totalLen > 0) {
-    const speedNorm = 0.14 / pv.totalLen; // ~14 cm/sec flow speed
+    const speedNorm = 0.14 / pv.totalLen;
     for (const c of pv.chevrons) {
       c.phase = (c.phase + dt * speedNorm) % 1;
       const targetDist = c.phase * pv.totalLen;

@@ -7,7 +7,7 @@
 import * as THREE from 'three';
 
 const runnerGeo = new THREE.ConeGeometry(0.015, 0.032, 6);
-runnerGeo.rotateZ(-Math.PI / 2); // point cone apex +X so rotation.z aligns with movement heading
+runnerGeo.rotateZ(-Math.PI / 2);
 
 const ENEMY_GEOMETRIES = {
   drone:   new THREE.IcosahedronGeometry(0.018, 0),
@@ -92,10 +92,9 @@ function makeBeamFlashPool(boardRoot) {
   return { pool, dispose: () => { geo.dispose(); baseMat.dispose(); pool.forEach((s) => s.mesh.material.dispose()); } };
 }
 
-/** Pre-allocated 3D laser beams connecting PULSE turrets to their targets. */
 function makeBeamLinePool(boardRoot) {
   const geo = new THREE.CylinderGeometry(0.0028, 0.0028, 1.0, 6);
-  geo.rotateZ(Math.PI / 2); // align cylinder axis along +X
+  geo.rotateZ(Math.PI / 2);
   const baseMat = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
     transparent: true,
@@ -111,7 +110,6 @@ function makeBeamLinePool(boardRoot) {
   return { pool, dispose: () => { geo.dispose(); baseMat.dispose(); pool.forEach((s) => s.mesh.material.dispose()); } };
 }
 
-/** Pre-allocated expanding shockwave rings (CANNON splash & CRYO pulse wave). */
 function makeShockwavePool(boardRoot) {
   const geo = new THREE.RingGeometry(0.014, 0.022, 24);
   const baseMat = new THREE.MeshBasicMaterial({
@@ -248,7 +246,6 @@ export function createPools(boardRoot, tier = 'MED') {
       }
       const mesh = slot.byType[slot.activeType];
 
-      // Orient runners & breakers along their travel vector
       const dx = enemy.pos.x - (slot.prevX ?? enemy.pos.x);
       const dy = enemy.pos.y - (slot.prevY ?? enemy.pos.y);
       if (Math.hypot(dx, dy) > 1e-5) {
@@ -262,7 +259,6 @@ export function createPools(boardRoot, tier = 'MED') {
 
       mesh.position.set(enemy.pos.x, enemy.pos.y, 0.022);
 
-      // HP bar
       let hpSlot = hpBarPool.find((s) => s.inUse && s.enemyId === enemy.id);
       if (!hpSlot) {
         hpSlot = hpBarPool.find((s) => !s.inUse);
@@ -277,7 +273,6 @@ export function createPools(boardRoot, tier = 'MED') {
         hpSlot.fg.material.color.setHex(ratio > 0.5 ? 0x10b981 : (ratio > 0.25 ? 0xf59e0b : 0xef4444));
       }
 
-      // CRYO slow ring
       let slowSlot = slowRingPool.find((s) => s.inUse && s.enemyId === enemy.id);
       if (!slowSlot) {
         slowSlot = slowRingPool.find((s) => !s.inUse);
@@ -351,7 +346,6 @@ export function createPools(boardRoot, tier = 'MED') {
     slot.mesh.material.opacity = 1;
   }
 
-  /** Renders a visible 3D laser beam between a firing PULSE turret and its target. */
   function spawnLaserBeam(fromPos, toPos) {
     if (!fromPos || !toPos) return;
     const slot = beamLinePool.find((s) => !s.active);
@@ -370,7 +364,6 @@ export function createPools(boardRoot, tier = 'MED') {
     slot.mesh.material.opacity = 1;
   }
 
-  /** Renders an expanding shockwave ring (CANNON explosion or CRYO frost pulse). */
   function spawnShockwave(pos, colorHex = 0xf87171, maxScale = 3.2) {
     if (!pos) return;
     const slot = shockwavePool.find((s) => !s.active);
