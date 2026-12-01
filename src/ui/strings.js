@@ -20,6 +20,8 @@ export const STRINGS = {
   contextLostBody: 'Graphics context was lost. Reload the page to restart.',
   permissionTitle: 'CAMERA ACCESS NEEDED',
   permissionBody: 'Allow camera access in your browser settings, then reload.',
+  arLoadErrorTitle: 'COULD NOT START AR',
+  arLoadErrorBody: 'The camera started, but the target image (targets.mind) failed to load or compile. Check that assets/targets.mind exists and the path is correct — see the browser console for the exact error.',
   startWave: 'START WAVE',
   padLabel: (padId) => `P${padId + 1}`,
   padStatusEmpty: 'EMPTY',

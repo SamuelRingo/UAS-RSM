@@ -13,7 +13,7 @@ import { STRINGS as S } from './strings.js';
 
 export function buildOverlays(root) {
   const layers = {};
-  for (const name of ['loading', 'scanning', 'relock', 'victory', 'gameover', 'compatibility', 'permission']) {
+  for (const name of ['loading', 'scanning', 'relock', 'victory', 'gameover', 'compatibility', 'permission', 'arLoadError']) {
     const el = document.createElement('div');
     el.className = `overlay overlay--${name}`;
     el.hidden = true;
@@ -28,6 +28,7 @@ export function buildOverlays(root) {
   layers.gameover.innerHTML = `<div class="overlay__panel overlay__panel--alert"><p class="overlay__title">${S.gameoverTitle}</p><button class="overlay__btn" data-action="retry">${S.gameoverRetry}</button></div>`;
   layers.compatibility.innerHTML = `<div class="overlay__panel overlay__panel--alert"><p class="overlay__title">${S.compatibilityTitle}</p><p>${S.compatibilityBody}</p></div>`;
   layers.permission.innerHTML = `<div class="overlay__panel overlay__panel--alert"><p class="overlay__title">${S.permissionTitle}</p><p>${S.permissionBody}</p></div>`;
+  layers.arLoadError.innerHTML = `<div class="overlay__panel overlay__panel--alert"><p class="overlay__title">${S.arLoadErrorTitle}</p><p>${S.arLoadErrorBody}</p></div>`;
 
   function show(name) { layers[name].hidden = false; }
   function hide(name) { layers[name].hidden = true; }

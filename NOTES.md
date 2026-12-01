@@ -457,6 +457,44 @@ nearest dashed path segment. Recompile targets.mind from the updated artwork. Re
 new numbers. Run `node tools/balance.mjs` — restore the `noAllOf`/`noStaticPerfect`
 accept criteria in `levels.js`. Done.
 
+## Bug fix: "Camera Access Needed" shown for a non-camera failure
+
+**Reported symptom:** the permission overlay appeared even though OS/browser camera
+permission was already granted, and no browser permission prompt appeared at all.
+
+**Root cause, confirmed by reading the code (not guessed):** `main.js`'s
+`try { await mindarThree.start(); } catch (err) { ...show('permission') }` treated
+ANY failure inside `start()` as a camera problem. But `start()` internally does TWO
+unrelated steps — `_startVideo()` (camera) THEN `_startAR()` (fetch + compile
+`targets.mind`) — and a failure in EITHER one lands in the same catch. The code never
+even logged `err`, so there was no way to tell which step actually failed.
+
+Confirmed from MindAR's own source (see `vendor/VENDOR.md`): when the CAMERA step
+itself fails, MindAR swallows the real browser error and rejects with no argument,
+only logging `"getUserMedia error"` to the console itself. So:
+- If Chrome didn't show a permission prompt, permission was almost certainly already
+  granted from an earlier run (normal, expected browser behavior, not a bug) — meaning
+  the camera step likely SUCCEEDED, and the real failure was in `_startAR()` instead
+  (most likely `assets/targets.mind` failing to fetch — wrong relative path depending
+  on how the project is served, a 404, or a stale/incompatible compiled file).
+
+**Fix applied:** `main.js` now logs the real error (`console.error`) and distinguishes
+the two cases — a real `Error` object means `_startAR()` failed (shows a new,
+honest "COULD NOT START AR" message naming `targets.mind` directly) instead of
+wrongly blaming the camera.
+
+**Still needed from the user to close this out for real:** open the browser's
+DevTools console while reproducing this. Two cases:
+- A line starting with `[AEGIS-AR] mindarThree.start() failed:` followed by a real
+  Error → that confirms `_startAR()`/`targets.mind` is the actual problem; check the
+  Network tab for whether `assets/targets.mind` returns 200, and confirm the file
+  being served is the one recompiled from `assets/aegis-ar-map.png`, not the older
+  test map's compiled output.
+- A line starting with `getUserMedia error` (logged by MindAR itself, not this
+  project's code) → that IS a genuine camera-permission-adjacent issue; the error
+  object logged there (e.g. `NotAllowedError`, `NotReadableError`,
+  `OverconstrainedError`) names the real cause.
+
 ## tools/calibrate.html — built
 
 Per §3.2/§4.2: load the artwork, click centers, export JSON (or a ready-to-

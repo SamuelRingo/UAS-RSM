@@ -83,11 +83,38 @@ async function boot() {
     ...filterParams,
   });
 
+  // BUG FIX (reported: "Camera Access Needed" shown even though OS/browser camera
+  // permission was already granted and no prompt appeared). Root cause: this catch
+  // was treating EVERY failure inside mindarThree.start() as a camera-permission
+  // problem, and never logged the real error — so there was no way to tell a true
+  // getUserMedia failure apart from targets.mind failing to fetch/compile, which is
+  // a completely different step inside the SAME start() call (confirmed by reading
+  // MindAR's own source: start() is `await this._startVideo(); await this._startAR();`
+  // — a failure in EITHER one lands in this one catch).
+  //
+  // Key fact from that same source read (see vendor/VENDOR.md): when the CAMERA step
+  // itself fails, MindAR swallows the real browser error internally — it only
+  // console.logs "getUserMedia error" and then calls `reject()` with NO argument.
+  // So if our `err` here is genuinely undefined/null, it's that path, and the real
+  // reason (NotAllowedError, NotFoundError, already-in-use, etc.) is only visible in
+  // the browser console, not to this code. If `err` IS a real Error object, it did
+  // NOT come from the camera step — it came from _startAR() (asset loading/compiling
+  // targets.mind), which is a much more likely cause of "no permission prompt, but
+  // still fails" since permission is normally remembered per-origin after the first grant.
   try {
     await mindarThree.start();
   } catch (err) {
     overlays.hide('loading');
-    overlays.show('permission'); // §3.11: camera denied / no camera / getUserMedia failure
+    console.error('[AEGIS-AR] mindarThree.start() failed:', err);
+    if (err) {
+      // A real Error object means the camera itself started fine — this is an
+      // asset-loading/compile failure, not a permission problem. Showing "permission
+      // needed" here would be actively misleading, which is exactly what was reported.
+      overlays.show('arLoadError');
+    } else {
+      // err is undefined/null: this is MindAR's own swallowed-error camera path.
+      overlays.show('permission'); // §3.11: camera denied / no camera / getUserMedia failure
+    }
     return;
   }
 
