@@ -41,6 +41,30 @@ const xrOverlay = document.getElementById('xr-overlay');
 const hudRoot = document.getElementById('hud-root');
 const overlays = buildOverlays(xrOverlay);
 
+// Set true to force a synchronous shader pre-compile after building a level.
+// Off by default: it just moves the same shader cost earlier, and the first
+// real XR frame compiles with the correct XR camera anyway.
+const PRECOMPILE_SHADERS = false;
+
+// In an AR session only the DOM overlay is visible, so console errors are
+// invisible on a phone. Show them on screen instead of failing silently.
+const errorBanner = document.createElement('div');
+errorBanner.id = 'aegis-error-banner';
+errorBanner.hidden = true;
+errorBanner.style.cssText =
+  'position:absolute;left:8px;right:8px;top:8px;z-index:50;padding:8px 10px;' +
+  'background:rgba(127,29,29,0.92);color:#fff;font:12px/1.35 monospace;' +
+  'border-radius:6px;pointer-events:none;white-space:pre-wrap;max-height:40%;overflow:hidden;';
+xrOverlay.appendChild(errorBanner);
+
+function reportError(stage, err) {
+  console.error(`[AEGIS-AR] ${stage}:`, err);
+  errorBanner.textContent = `[${stage}] ${err?.name || 'Error'}: ${err?.message || err}`;
+  errorBanner.hidden = false;
+}
+window.addEventListener('error', (ev) => reportError('uncaught', ev.error || ev.message));
+window.addEventListener('unhandledrejection', (ev) => reportError('unhandled promise', ev.reason));
+
 // Non-blocking portrait orientation hint banner (auto-hides in landscape via CSS)
 const landscapeHint = document.createElement('div');
 landscapeHint.id = 'landscape-hint';
@@ -491,17 +515,21 @@ async function boot() {
 
     function disposeBoard() {
       overlays.cancelRelockCountdown();
-      if (onboarding) { onboarding.dispose(); onboarding = null; }
-      if (dock) { dock.destroy(); dock = null; }
-      if (padInput) { padInput.detach(); padInput = null; }
-      if (!board) return;
-      disposeEnvironment(scene);
-      if (hologram) { hologram.dispose(); hologram = null; }
-      if (pools) { pools.dispose(); pools = null; }
-      if (lighting) { lighting.dispose(); lighting = null; }
-      if (shadowCatcher) { shadowCatcher.dispose(); shadowCatcher = null; }
-      board.dispose();
-      board = null;
+      sim = null; // never leave a live sim paired with a missing/half-built board
+      document.getElementById('prep-start-btn')?.remove();
+      const tryDispose = (label, fn) => {
+        try { fn(); } catch (err) { console.warn(`[AEGIS-AR] dispose ${label} failed:`, err); }
+      };
+      if (onboarding) { tryDispose('onboarding', () => onboarding.dispose()); onboarding = null; }
+      if (dock) { tryDispose('dock', () => dock.destroy()); dock = null; }
+      if (padInput) { tryDispose('padInput', () => padInput.detach()); padInput = null; }
+      // Always run these: a partially-built level may have created some of them.
+      tryDispose('environment', () => disposeEnvironment(scene));
+      if (hologram) { tryDispose('hologram', () => hologram.dispose()); hologram = null; }
+      if (pools) { tryDispose('pools', () => pools.dispose()); pools = null; }
+      if (lighting) { tryDispose('lighting', () => lighting.dispose()); lighting = null; }
+      if (shadowCatcher) { tryDispose('shadowCatcher', () => shadowCatcher.dispose()); shadowCatcher = null; }
+      if (board) { tryDispose('board', () => board.dispose()); board = null; }
       boardRoot.clear();
     }
 
@@ -510,40 +538,69 @@ async function boot() {
       const level = LEVELS[levelIndex];
       currentLevelIndex = levelIndex;
 
-      path = buildPath(loadWaypoints());
-      padPositions = loadPads();
-      sim = createSim(level, path, padPositions, TURRETS, ENEMIES);
+      let stage = 'start';
+      const at = (name) => {
+        stage = name;
+        console.info(`[AEGIS-AR] loadLevel(${levelIndex}) -> ${name}`);
+      };
 
-      lighting = buildLighting(boardRoot, qualityTier);
-      shadowCatcher = buildShadowCatcher(boardRoot, qualityTier);
-      buildEnvironment(renderer, scene, qualityTier);
-      board = buildBoard(boardRoot, path.waypoints, padPositions, level.pads);
-      pools = createPools(boardRoot, qualityTier);
-      hologram = buildHologram(boardRoot);
+      try {
+        at('path + sim');
+        path = buildPath(loadWaypoints());
+        padPositions = loadPads();
+        const newSim = createSim(level, path, padPositions, TURRETS, ENEMIES);
 
-      renderer.compile(scene, camera);
+        at('lighting');
+        lighting = buildLighting(boardRoot, qualityTier);
+        at('shadow catcher');
+        shadowCatcher = buildShadowCatcher(boardRoot, qualityTier);
+        at('environment');
+        buildEnvironment(renderer, scene, qualityTier);
+        at('board mesh');
+        board = buildBoard(boardRoot, path.waypoints, padPositions, level.pads);
+        at('pools');
+        pools = createPools(boardRoot, qualityTier);
+        at('hologram');
+        hologram = buildHologram(boardRoot);
 
-      dock = buildDock(dockEl, {
-        padIds: level.pads,
-        onSelectType: (padId, type) => sim.input({ t: 'swap', pad: padId, type }),
-      });
-      if (dockEl) dockEl.hidden = isAligning;
+        if (PRECOMPILE_SHADERS) {
+          at('shader compile');
+          renderer.compile(scene, camera);
+        }
 
-      padInput = attachPadTapInput({
-        renderer,
-        camera,
-        padHitMeshes: board.padHitMeshes,
-        isEnabled: () => !isAligning && xrAnchorGroup.visible,
-        onPadTap: (padId) => dock.padEls[padId]?.el.click(),
-      });
+        at('dock');
+        dock = buildDock(dockEl, {
+          padIds: level.pads,
+          onSelectType: (padId, type) => sim?.input({ t: 'swap', pad: padId, type }),
+        });
+        if (dockEl) dockEl.hidden = isAligning;
 
-      uiState.startPrep();
-      if (levelIndex === 0) {
-        onboarding = maybeShowOnboarding(hudRoot, dock.padEls, showPrepStartButton);
-      } else {
-        showPrepStartButton();
+        at('pad input');
+        padInput = attachPadTapInput({
+          renderer,
+          camera,
+          padHitMeshes: board.padHitMeshes,
+          isEnabled: () => !isAligning && xrAnchorGroup.visible,
+          onPadTap: (padId) => dock?.padEls[padId]?.el.click(),
+        });
+
+        // Everything built successfully: only now expose the sim to the render loop.
+        sim = newSim;
+
+        at('prep state');
+        uiState.startPrep();
+        if (levelIndex === 0) {
+          at('onboarding');
+          onboarding = maybeShowOnboarding(hudRoot, dock.padEls, showPrepStartButton);
+        } else {
+          showPrepStartButton();
+        }
+        if (isAligning) setCombatUiHidden(true);
+        console.info(`[AEGIS-AR] loadLevel(${levelIndex}) complete`);
+      } catch (err) {
+        reportError(`loadLevel(${levelIndex}) failed at "${stage}"`, err);
+        disposeBoard(); // release whatever was half-built; render loop keeps running
       }
-      if (isAligning) setCombatUiHidden(true);
     }
 
     function showPrepStartButton() {
@@ -555,6 +612,7 @@ async function boot() {
       btn.className = 'overlay__btn';
       btn.hidden = isAligning;
       btn.addEventListener('click', () => {
+        if (!sim) return;
         sim.input({ t: 'start' });
         uiState.startWave();
         btn.remove();
@@ -723,9 +781,9 @@ async function boot() {
     let lastHudStatus = '';
     let elapsedSec = 0;
 
-    const loop = createLoop({
-      onFixedStep(dt) {
+    function fixedStep(dt) {
         if (uiState.current !== States.PLAYING) return;
+        if (!sim) return;
         sim.step(dt);
         const events = sim.drainEvents();
         const padPosMap = padPositions ? new Map(padPositions.map((p) => [p.id, p])) : null;
@@ -770,8 +828,9 @@ async function boot() {
             if (navigator.vibrate) navigator.vibrate(30);
           }
         }
-      },
-      onRender(alpha, frameDt) {
+    }
+
+    function renderFrame(alpha, frameDt) {
         elapsedSec += frameDt;
         const xrFrame = renderer.xr.getFrame();
         updateWebXRTracking(xrFrame, elapsedSec);
@@ -812,7 +871,25 @@ async function boot() {
         renderer.render(scene, camera);
         maybeDowngradeTier(frameDt * 1000, frameDt);
         telemetry.update({ loopTelemetry: loop.telemetry, video: null, filterParams: xrTelemetryMeta, qualityTier });
-      },
+    }
+
+    // Three.js's XR animation loop calls this callback BEFORE scheduling the next
+    // frame, so a single uncaught exception would stop rendering permanently
+    // (looks like a freeze). Catch, report on screen, and keep the loop alive.
+    let loopErrorCount = 0;
+    function guarded(stage, fn, fallbackRender) {
+      try {
+        fn();
+      } catch (err) {
+        loopErrorCount++;
+        if (loopErrorCount <= 5) reportError(stage, err);
+        if (fallbackRender) { try { renderer.render(scene, camera); } catch (_) {} }
+      }
+    }
+
+    const loop = createLoop({
+      onFixedStep(dt) { guarded('fixed step', () => fixedStep(dt), false); },
+      onRender(alpha, frameDt) { guarded('render', () => renderFrame(alpha, frameDt), true); },
     });
     loop.start(renderer);
 
