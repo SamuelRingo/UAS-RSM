@@ -1,14 +1,12 @@
 /**
- * AEGIS-AR bootstrap (Blueprint v2.2 §3, §5.3, §3.11).
+ * AEGIS-AR bootstrap — Native Android WebXR Edition (immersive-ar + hit-test + anchors).
  *
- * Orchestrates: MindARThree init (with URL-param filter overrides, since
- * §5.4's filter values are fixed at construction — see vendor/VENDOR.md),
- * the state machine (core/state.js), the fixed-step loop (core/loop.js), the
- * pure simulation (game/simulation.js, UNCHANGED from what tools/balance.mjs
- * runs headlessly), and the render/UI layers.
+ * Keeps simulation.js, calibration.js, levels.js, tuning.js, pools.js, hologram.js,
+ * dock.js, and synth.js 100% intact by scaling the normalized 1.0-wide boardRoot
+ * to physical A4 landscape width (0.297 m x 0.210 m) and rotating it flat onto
+ * the real-world desk plane detected via WebXR hit-test.
  */
 import * as THREE from 'three';
-import { MindARThree } from 'mindar-image-three';
 
 import { createSim, buildPath } from './game/simulation.js';
 import { TURRETS, ENEMIES } from './config/tuning.js';
@@ -33,107 +31,181 @@ import { maybeShowOnboarding } from './ui/onboarding.js';
 import { recordVictory } from './ui/progress.js';
 import { createSynth } from './audio/synth.js';
 
-// ---------- §3.11: fail fast with a specific message, before even trying to start ----------
+const A4_WIDTH_M = 0.297;   // 29.7 cm physical A4 landscape width
+const A4_HEIGHT_M = 0.210;  // 21.0 cm physical A4 landscape height
+
+const xrOverlay = document.getElementById('xr-overlay');
 const hudRoot = document.getElementById('hud-root');
-const overlays = buildOverlays(document.body);
+const overlays = buildOverlays(xrOverlay);
+
+// Prevent HUD/overlay button taps from leaking through as 3D XR select events.
+xrOverlay.addEventListener('beforexrselect', (ev) => {
+  if (ev.target && ev.target !== xrOverlay) {
+    ev.preventDefault();
+  }
+});
 
 if (detectInAppBrowser()) {
   overlays.show('compatibility');
-} else if (!window.isSecureContext) {
+} else if (!window.isSecureContext || !('xr' in navigator)) {
   overlays.layers.compatibility.querySelector('p').textContent =
-    S.insecureContextBody;
+    S.insecureContextBody || 'WebXR AR requires HTTPS in Chrome on an ARCore-supported Android device.';
   overlays.show('compatibility');
 } else {
   document.getElementById('start-button').addEventListener('click', boot, { once: true });
 }
 
-// ---------- §5.3: filter params are fixed at MindARThree construction — accept URL overrides ----------
-function readFilterParamsFromURL() {
-  const qs = new URLSearchParams(window.location.search);
-  const num = (key, fallback) => (qs.has(key) ? Number(qs.get(key)) : fallback);
-  // Confirmed library defaults (vendor/VENDOR.md) — NOT "believed", read from the real source.
-  return {
-    filterMinCF: num('mincf', 0.001),
-    filterBeta: num('beta', 1000),
-    warmupTolerance: num('warmup', 5),
-    missTolerance: num('miss', 5),
-  };
-}
-
-let qualityTier = 'MED'; // §6: auto-selected below during SCANNING/PREP, frozen once PLAYING starts
+let qualityTier = 'MED';
 const TIER_PIXEL_RATIO_CAP = { HIGH: 2, MED: 1.5, LOW: 1 };
+
+/**
+ * Build a 1:1 physical A4 (29.7 cm x 21.0 cm) alignment reticle so the player
+ * can snap the 3D battlefield directly onto their printed A4 tactical map.
+ */
+function buildA4AlignmentReticle() {
+  const group = new THREE.Group();
+  group.visible = false;
+
+  const hw = A4_WIDTH_M / 2;
+  const hh = A4_HEIGHT_M / 2;
+
+  // Outer A4 border outline
+  const borderPts = [
+    new THREE.Vector3(-hw, 0.001, -hh),
+    new THREE.Vector3(hw, 0.001, -hh),
+    new THREE.Vector3(hw, 0.001, hh),
+    new THREE.Vector3(-hw, 0.001, hh),
+  ];
+  const borderGeo = new THREE.BufferGeometry().setFromPoints(borderPts);
+  const borderMat = new THREE.LineBasicMaterial({ color: 0x38bdf8 });
+  group.add(new THREE.LineLoop(borderGeo, borderMat));
+
+  // Bold corner brackets + top-edge orientation bar (matches AEGIS-AR header edge)
+  const bLen = 0.032;
+  const bracketVerts = [
+    // NW
+    -hw, 0.002, -hh,  -hw + bLen, 0.002, -hh,
+    -hw, 0.002, -hh,  -hw, 0.002, -hh + bLen,
+    // NE
+    hw, 0.002, -hh,   hw - bLen, 0.002, -hh,
+    hw, 0.002, -hh,   hw, 0.002, -hh + bLen,
+    // SW
+    -hw, 0.002, hh,   -hw + bLen, 0.002, hh,
+    -hw, 0.002, hh,   -hw, 0.002, hh - bLen,
+    // SE
+    hw, 0.002, hh,    hw - bLen, 0.002, hh,
+    hw, 0.002, hh,    hw, 0.002, hh - bLen,
+    // Center crosshair
+    -0.015, 0.002, 0,  0.015, 0.002, 0,
+    0, 0.002, -0.015,  0, 0.002, 0.015,
+  ];
+  const bracketGeo = new THREE.BufferGeometry();
+  bracketGeo.setAttribute('position', new THREE.Float32BufferAttribute(bracketVerts, 3));
+  const bracketMat = new THREE.LineBasicMaterial({ color: 0x10b981 });
+  group.add(new THREE.LineSegments(bracketGeo, bracketMat));
+
+  // Subtle translucent fill plane
+  const fillGeo = new THREE.PlaneGeometry(A4_WIDTH_M, A4_HEIGHT_M);
+  fillGeo.rotateX(-Math.PI / 2);
+  const fillMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.08,
+    depthWrite: false,
+  });
+  const fillMesh = new THREE.Mesh(fillGeo, fillMat);
+  group.add(fillMesh);
+
+  return { group, fillMat };
+}
 
 async function boot() {
   document.getElementById('start-button').hidden = true;
   overlays.setLoadingProgress(20);
   overlays.show('loading');
 
-  // §3.10: AudioContext must be created/resumed inside the SAME user gesture that starts the camera.
+  // AudioContext must be created/resumed inside the same user gesture that starts WebXR.
   const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
   if (audioCtx.state === 'suspended') await audioCtx.resume();
-  const synth = createSynth(audioCtx); // §3.10: hands it the SAME context, never creates its own
+  const synth = createSynth(audioCtx);
 
-  const filterParams = readFilterParamsFromURL();
-  const mindarThree = new MindARThree({
-    container: document.getElementById('ar-container'),
-    imageTargetSrc: './assets/targets.mind',
-    // Disable MindAR's built-in overlays so they don't duplicate/conflict with overlays.js.
-    uiLoading: 'no',
-    uiScanning: 'no',
-    uiError: 'no',
-    ...filterParams,
-  });
-
-  overlays.setLoadingProgress(55);
+  let session = null;
   try {
-    await mindarThree.start();
+    const supported = await navigator.xr.isSessionSupported('immersive-ar');
+    if (!supported) {
+      overlays.hide('loading');
+      overlays.layers.compatibility.querySelector('p').textContent =
+        'This browser does not support WebXR immersive-ar. Open in Chrome on an ARCore Android phone.';
+      overlays.show('compatibility');
+      return;
+    }
+
+    overlays.setLoadingProgress(55);
+    session = await navigator.xr.requestSession('immersive-ar', {
+      requiredFeatures: ['hit-test', 'dom-overlay'],
+      optionalFeatures: ['anchors'],
+      domOverlay: { root: xrOverlay },
+    });
   } catch (err) {
     overlays.hide('loading');
-    console.error('[AEGIS-AR] mindarThree.start() failed:', err);
-    if (err) {
-      overlays.show('arLoadError');
+    console.error('[AEGIS-AR] WebXR session request failed:', err);
+    if (err?.name === 'NotAllowedError') {
+      overlays.show('permission');
     } else {
-      overlays.show('permission'); // §3.11: camera denied / no camera / getUserMedia failure
+      overlays.show('compatibility');
     }
     return;
   }
-  overlays.setLoadingProgress(100);
 
-  const { renderer, scene, camera } = mindarThree;
-  // Guarantee video sits behind the transparent WebGL canvas inside #ar-container,
-  // and ensure autoplay/inline flags hold even on stricter mobile browsers.
-  if (mindarThree.video) {
-    mindarThree.video.style.zIndex = '0';
-    mindarThree.video.muted = true;
-    mindarThree.video.playsInline = true;
-    mindarThree.video.play?.().catch(() => {});
-  }
-  renderer.domElement.style.zIndex = '1';
+  overlays.setLoadingProgress(85);
+
+  const container = document.getElementById('ar-container');
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, TIER_PIXEL_RATIO_CAP[qualityTier]));
+  renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.setClearColor(0x000000, 0);
-  // CSS3DRenderer sits over the WebGL canvas in #ar-container; disable its pointer interception
-  // so 3D pad-tap raycasting on renderer.domElement works.
-  if (mindarThree.cssRenderer?.domElement) {
-    mindarThree.cssRenderer.domElement.style.zIndex = '2';
-    mindarThree.cssRenderer.domElement.style.pointerEvents = 'none';
-  }
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, TIER_PIXEL_RATIO_CAP[qualityTier])); // §3.6
   renderer.shadowMap.enabled = qualityTier !== 'LOW';
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  // §3.6: no ACES tone mapping by default — it can desaturate colors against the paper.
   renderer.toneMapping = THREE.NoToneMapping;
+  renderer.xr.enabled = true;
+  renderer.xr.setReferenceSpaceType('local');
+  container.appendChild(renderer.domElement);
+
+  await renderer.xr.setSession(session);
+  overlays.setLoadingProgress(100);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.01, 20);
 
   renderer.domElement.addEventListener('webglcontextlost', (ev) => {
     ev.preventDefault();
-    overlays.layers.compatibility.querySelector('p').textContent =
-      S.contextLostBody;
-    overlays.show('compatibility'); // §3.11
+    overlays.layers.compatibility.querySelector('p').textContent = S.contextLostBody;
+    overlays.show('compatibility');
   });
 
-  const anchor = mindarThree.addAnchor(0); // §3.5: bind directly, zero smoothing wrappers
-  const boardRoot = anchor.group;
+  // WebXR reference spaces & hit-test source
+  const localRefSpace = await session.requestReferenceSpace('local');
+  const viewerRefSpace = await session.requestReferenceSpace('viewer');
+  const hitTestSource = await session.requestHitTestSource({ space: viewerRefSpace });
+
+  // Root anchor on the physical desk, scaled so 1.0 board unit = 29.7 cm (A4 width)
+  const xrAnchorGroup = new THREE.Group();
+  xrAnchorGroup.visible = false;
+  xrAnchorGroup.scale.setScalar(A4_WIDTH_M);
+  scene.add(xrAnchorGroup);
+
+  // Rotate MindAR's vertical XY board flat onto the WebXR XZ desk (+Z becomes +Y up)
+  const boardRoot = new THREE.Group();
+  boardRoot.rotation.x = -Math.PI / 2;
+  xrAnchorGroup.add(boardRoot);
+
+  const reticle = buildA4AlignmentReticle();
+  scene.add(reticle.group);
+
   const telemetryPill = document.getElementById('telemetry-pill');
   const hudStatusEl = document.getElementById('hud-status');
   const pauseBtn = document.getElementById('pause-button');
+  const realignBtn = document.getElementById('realign-button');
 
   overlays.hide('loading');
   overlays.show('scanning');
@@ -141,38 +213,92 @@ async function boot() {
   const uiState = createStateMachine(onStateChange);
   uiState.boot(); // -> SCANNING
 
-  // §2.4: PAUSED_LOST entered only after 500ms of continuous loss; shorter blips are ignored.
-  let pauseLostTimer = null;
-  let firstFind = true;
+  let isAligning = true;
+  let hasValidHit = false;
+  let lastHitResult = null;
+  let xrWorldAnchor = null;
+  let firstPlacement = true;
 
-  anchor.onTargetFound = () => {
-    telemetry.recordFound();
-    telemetryPill.textContent = S.statusLocked;
-    if (pauseLostTimer) { clearTimeout(pauseLostTimer); pauseLostTimer = null; }
-    if (firstFind) {
-      firstFind = false;
-      overlays.hide('scanning');
+  // Floating action button for locking the 29.7 x 21.0 cm reticle onto the A4 sheet
+  const placeBtn = document.createElement('button');
+  placeBtn.id = 'place-board-btn';
+  placeBtn.type = 'button';
+  placeBtn.textContent = 'SCANNING SURFACE...';
+  placeBtn.className = 'overlay__btn';
+  placeBtn.disabled = true;
+  placeBtn.style.position = 'absolute';
+  placeBtn.style.bottom = 'calc(44px + env(safe-area-inset-bottom))';
+  placeBtn.style.left = '50%';
+  placeBtn.style.transform = 'translateX(-50%)';
+  placeBtn.style.pointerEvents = 'auto';
+  placeBtn.style.opacity = '0.6';
+  hudRoot.appendChild(placeBtn);
+
+  function setAlignmentMode(active) {
+    isAligning = active;
+    reticle.group.visible = active && hasValidHit;
+    placeBtn.hidden = !active;
+    realignBtn.hidden = active || firstPlacement;
+    if (active) {
+      telemetryPill.textContent = 'ARCORE // ALIGN A4';
+    } else {
+      telemetryPill.textContent = 'ARCORE // LOCKED';
+    }
+  }
+
+  async function lockBoardToSurface() {
+    if (!isAligning || !hasValidHit) return;
+
+    // Release any prior hardware anchor if re-aligning
+    if (xrWorldAnchor) {
+      try { xrWorldAnchor.delete(); } catch (_) {}
+      xrWorldAnchor = null;
+    }
+
+    xrAnchorGroup.position.copy(reticle.group.position);
+    xrAnchorGroup.quaternion.copy(reticle.group.quaternion);
+    xrAnchorGroup.visible = true;
+
+    // Upgrade to a hardware ARCore XRAnchor when supported by Chrome
+    if (lastHitResult && typeof lastHitResult.createAnchor === 'function') {
+      try {
+        xrWorldAnchor = await lastHitResult.createAnchor();
+      } catch (err) {
+        console.warn('[AEGIS-AR] Optional XRAnchor creation skipped:', err);
+      }
+    }
+
+    setAlignmentMode(false);
+    overlays.hide('scanning');
+
+    if (firstPlacement) {
+      firstPlacement = false;
+      realignBtn.hidden = false;
       uiState.onTargetFoundFirstTime(); // -> TITLE
       loadLevel(0);
-    } else if (uiState.current === States.PAUSED_LOST) {
-      overlays.showRelockCountdown(() => uiState.resumeFromLost());
+    } else if (uiState.current === States.PAUSED_USER) {
+      resumeByUser();
     }
-  };
-  anchor.onTargetLost = () => {
-    telemetry.recordLost();
-    telemetryPill.textContent = S.statusScanning;
-    if (uiState.current === States.PAUSED_LOST) {
-      overlays.cancelRelockCountdown();
-      return;
-    }
-    if (uiState.current !== States.PLAYING) return;
-    pauseLostTimer = setTimeout(() => {
-      pauseLostTimer = null;
-      uiState.requestPauseLost();
-    }, 500);
-  };
+  }
 
-  // ---------- level state (rebuilt per level; §3.2 keeps this separate from the static vendor/render setup) ----------
+  placeBtn.addEventListener('click', lockBoardToSurface);
+  session.addEventListener('select', () => {
+    if (isAligning && hasValidHit) lockBoardToSurface();
+  });
+
+  realignBtn.addEventListener('click', () => {
+    if (uiState.current === States.PLAYING) {
+      pauseByUser();
+    }
+    setAlignmentMode(true);
+  });
+
+  session.addEventListener('end', () => {
+    try { hitTestSource.cancel(); } catch (_) {}
+    window.location.reload();
+  });
+
+  // ---------- level state ----------
   let sim = null;
   let path = null;
   let padPositions = null;
@@ -188,12 +314,11 @@ async function boot() {
 
   function disposeBoard() {
     overlays.cancelRelockCountdown();
-    if (pauseLostTimer) { clearTimeout(pauseLostTimer); pauseLostTimer = null; }
     if (onboarding) { onboarding.dispose(); onboarding = null; }
     if (dock) { dock.destroy(); dock = null; }
     if (padInput) { padInput.detach(); padInput = null; }
     if (!board) return;
-    disposeEnvironment(scene); // §3.7: dispose the PMREM texture before the next level builds a new one
+    disposeEnvironment(scene);
     if (hologram) { hologram.dispose(); hologram = null; }
     if (pools) { pools.dispose(); pools = null; }
     if (lighting) { lighting.dispose(); lighting = null; }
@@ -214,12 +339,11 @@ async function boot() {
 
     lighting = buildLighting(boardRoot, qualityTier);
     shadowCatcher = buildShadowCatcher(boardRoot, qualityTier);
-    buildEnvironment(renderer, scene, qualityTier); // §4.5/§6: HIGH/MED only — LOW is a no-op inside this call
+    buildEnvironment(renderer, scene, qualityTier);
     board = buildBoard(boardRoot, path.waypoints, padPositions, level.pads);
-    pools = createPools(boardRoot, qualityTier); // tier decides whether blob-shadow pool exists (LOW only)
-    hologram = buildHologram(boardRoot); // §3.6/§4.6
+    pools = createPools(boardRoot, qualityTier);
+    hologram = buildHologram(boardRoot);
 
-    // §3.7: warm up shader compilation for this level's meshes before wave start.
     renderer.compile(scene, camera);
 
     dock = buildDock(document.getElementById('dock'), {
@@ -227,14 +351,14 @@ async function boot() {
       onSelectType: (padId, type) => sim.input({ t: 'swap', pad: padId, type }),
     });
     padInput = attachPadTapInput({
-      renderer, camera, padHitMeshes: board.padHitMeshes,
-      onPadTap: (padId) => dock.padEls[padId]?.el.click(), // secondary path reuses the dock's own picker (D9)
+      renderer,
+      camera,
+      padHitMeshes: board.padHitMeshes,
+      isEnabled: () => !isAligning && xrAnchorGroup.visible,
+      onPadTap: (padId) => dock.padEls[padId]?.el.click(),
     });
 
-    uiState.startPrep(); // TITLE/VICTORY/GAMEOVER/PAUSED_* -> PREP; §2.4 "PREP: tracking loss does nothing"
-    // §8: guided LVL01 onboarding only (level index 0); every other level skips straight to PREP's
-    // START WAVE button. maybeShowOnboarding itself also no-ops instantly once the player has seen
-    // it before (localStorage flag), so this call is always safe to make unconditionally here.
+    uiState.startPrep();
     if (levelIndex === 0) {
       onboarding = maybeShowOnboarding(hudRoot, dock.padEls, showPrepStartButton);
     } else {
@@ -243,9 +367,7 @@ async function boot() {
   }
 
   function showPrepStartButton() {
-    // §2.1 D6: a single START WAVE affordance. The fuller onboarding overlay (§8) lives in
-    // ui/onboarding.js and runs BEFORE this on level 0 only; this button is what it hands off to.
-    document.getElementById('prep-start-btn')?.remove(); // guard against a stray button from a previous loadLevel()
+    document.getElementById('prep-start-btn')?.remove();
     const btn = document.createElement('button');
     btn.id = 'prep-start-btn';
     btn.type = 'button';
@@ -306,13 +428,11 @@ async function boot() {
     if (document.hidden) pauseByUser();
   });
 
-  // ---------- telemetry (§5.3 Plan D) ----------
   const telemetry = buildTelemetry(hudRoot, telemetryPill);
 
-  // ---------- §6: one-shot quality-tier downgrade check, SCANNING/PREP only, frozen once PLAYING ----------
   let overBudgetSeconds = 0;
   function maybeDowngradeTier(frameMs, dt) {
-    if (uiState.current === States.PLAYING) return; // "never change tier mid-wave"
+    if (uiState.current === States.PLAYING) return;
     if (frameMs > 33) { overBudgetSeconds += dt; } else { overBudgetSeconds = 0; }
     if (overBudgetSeconds > 3 && qualityTier !== 'LOW') {
       qualityTier = qualityTier === 'HIGH' ? 'MED' : 'LOW';
@@ -322,45 +442,129 @@ async function boot() {
     }
   }
 
+  // Helper vectors for orienting the A4 landscape reticle cleanly toward the player
+  const hitPos = new THREE.Vector3();
+  const camWorldPos = new THREE.Vector3();
+  const flatForward = new THREE.Vector3();
+  const upVec = new THREE.Vector3(0, 1, 0);
+  const rotMat = new THREE.Matrix4();
+
+  function updateWebXRTracking(xrFrame, elapsedSec) {
+    if (!xrFrame) return;
+
+    // 1. Update locked ARCore world anchor pose if active
+    if (!isAligning && xrWorldAnchor) {
+      const anchorPose = xrFrame.getPose(xrWorldAnchor.anchorSpace, localRefSpace);
+      if (anchorPose) {
+        xrAnchorGroup.position.set(
+          anchorPose.transform.position.x,
+          anchorPose.transform.position.y,
+          anchorPose.transform.position.z
+        );
+        xrAnchorGroup.quaternion.set(
+          anchorPose.transform.orientation.x,
+          anchorPose.transform.orientation.y,
+          anchorPose.transform.orientation.z,
+          anchorPose.transform.orientation.w
+        );
+      }
+      return;
+    }
+
+    // 2. While aligning, project the 29.7 x 21.0 cm A4 reticle onto the detected tabletop
+    if (isAligning) {
+      const hitResults = xrFrame.getHitTestResults(hitTestSource);
+      if (hitResults.length > 0) {
+        const hit = hitResults[0];
+        const pose = hit.getPose(localRefSpace);
+        if (pose) {
+          hasValidHit = true;
+          lastHitResult = hit;
+          reticle.group.visible = true;
+
+          hitPos.set(
+            pose.transform.position.x,
+            pose.transform.position.y,
+            pose.transform.position.z
+          );
+          reticle.group.position.copy(hitPos);
+
+          // Keep reticle level with the table (+Y up) and align its 29.7 cm width horizontally in front of the user
+          const xrCam = renderer.xr.getCamera();
+          camWorldPos.setFromMatrixPosition(xrCam.matrixWorld);
+          flatForward.subVectors(hitPos, camWorldPos).setY(0);
+          if (flatForward.lengthSq() > 1e-5) {
+            flatForward.normalize();
+            const rightVec = new THREE.Vector3().crossVectors(flatForward, upVec).normalize();
+            const backVec = new THREE.Vector3().crossVectors(rightVec, upVec).normalize();
+            rotMat.makeBasis(rightVec, upVec, backVec);
+            reticle.group.quaternion.setFromRotationMatrix(rotMat);
+          }
+
+          reticle.fillMat.opacity = 0.06 + 0.04 * Math.sin(elapsedSec * 4);
+          placeBtn.disabled = false;
+          placeBtn.style.opacity = '1';
+          placeBtn.textContent = 'LOCK BOARD TO A4';
+          telemetryPill.textContent = 'SURFACE FOUND // TAP LOCK';
+          return;
+        }
+      }
+
+      hasValidHit = false;
+      lastHitResult = null;
+      reticle.group.visible = false;
+      placeBtn.disabled = true;
+      placeBtn.style.opacity = '0.6';
+      placeBtn.textContent = 'SCANNING SURFACE...';
+      telemetryPill.textContent = 'ARCORE // SCANNING';
+    }
+  }
+
   let lastHudStatus = '';
+  let elapsedSec = 0;
 
   const loop = createLoop({
     onFixedStep(dt) {
-      if (uiState.current !== States.PLAYING) return; // D7/§2.4: PAUSED_* and non-combat states freeze the sim
+      if (uiState.current !== States.PLAYING) return;
       sim.step(dt);
       const events = sim.drainEvents();
       for (const ev of events) {
         if (ev.type === 'victory') {
           const snap = sim.snapshot();
-          const best = recordVictory(LEVELS[currentLevelIndex].id, snap.hearts, snap.time); // §8 optional best-run
+          const best = recordVictory(LEVELS[currentLevelIndex].id, snap.hearts, snap.time);
           overlays.setVictoryBestRun(best ? S.bestRunLabel(best.hearts, best.timeSec) : null);
           synth.playVictory();
           uiState.victory();
         }
         if (ev.type === 'defeat') { synth.playDefeat(); uiState.defeat(); }
-        if (ev.type === 'breach' && navigator.vibrate) navigator.vibrate(80); // §8 haptics
+        if (ev.type === 'breach' && navigator.vibrate) navigator.vibrate(80);
         if (ev.type === 'breach') synth.playBreach();
         if (ev.type === 'fire') synth.playFire(ev.kind);
         if (ev.type === 'hit') synth.playHit();
         if (ev.type === 'kill') synth.playKill();
         if (ev.type === 'swapStart') {
           synth.playSwapStart();
-          if (navigator.vibrate) navigator.vibrate(30); // §8: "haptics on breach AND swap where supported"
+          if (navigator.vibrate) navigator.vibrate(30);
         }
         if (ev.type === 'hit' && ev.pos) pools.spawnSpark(ev.pos);
         if (ev.type === 'fire' && ev.kind === 'pulse' && ev.pos) pools.spawnBeamFlash(ev.pos);
       }
     },
     onRender(alpha, frameDt) {
+      elapsedSec += frameDt;
+      const xrFrame = renderer.xr.getFrame();
+      updateWebXRTracking(xrFrame, elapsedSec);
+
       if (!sim) {
         renderer.render(scene, camera);
         maybeDowngradeTier(frameDt * 1000, frameDt);
-        telemetry.update({ loopTelemetry: loop.telemetry, video: mindarThree.video, filterParams, qualityTier });
+        telemetry.update({ loopTelemetry: loop.telemetry, qualityTier });
         return;
       }
+
       const snap = sim.snapshot();
       pools.syncFromSnapshot(snap);
-      pools.tickFX(frameDt); // §3.7: age/retire sparks + beam flashes using the real frame delta
+      pools.tickFX(frameDt);
       hologram.update({
         levelTitle: LEVELS[currentLevelIndex].title,
         hearts: snap.hearts,
@@ -384,7 +588,7 @@ async function boot() {
 
       renderer.render(scene, camera);
       maybeDowngradeTier(frameDt * 1000, frameDt);
-      telemetry.update({ loopTelemetry: loop.telemetry, video: mindarThree.video, filterParams, qualityTier });
+      telemetry.update({ loopTelemetry: loop.telemetry, qualityTier });
     },
   });
   loop.start(renderer);

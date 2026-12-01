@@ -6,16 +6,14 @@
 <title>AEGIS-AR</title>
 <link rel="stylesheet" href="styles/hud.css" />
 <!--
-  §3.1: vendored dependencies, no CDN requests (verify in the network tab per
-  the release checklist). See vendor/VENDOR.md for why three is pinned to
-  0.151.3 specifically (not just ">=0.136.0" as mind-ar's peerDependency says).
+  Vendored Three.js 0.151.3 (zero CDN requests).
+  Native WebXR hit-test, anchors, and dom-overlay are built directly into Three.js core.
 -->
 <script type="importmap">
 {
   "imports": {
     "three": "./vendor/three/three.module.js",
-    "three/addons/": "./vendor/three/addons/",
-    "mindar-image-three": "./vendor/mind-ar/mindar-image-three.prod.js"
+    "three/addons/": "./vendor/three/addons/"
   }
 }
 </script>
@@ -23,23 +21,24 @@
 <body>
   <div id="ar-container"></div>
 
-  <div id="hud-root">
-    <button type="button" id="telemetry-pill" aria-expanded="false">TARGET-00 // SCANNING</button>
-    <div id="hud-top-right">
-      <div id="hud-status" hidden></div>
-      <button type="button" id="pause-button" class="hud-pill-btn" hidden>PAUSE</button>
+  <!-- WebXR dom-overlay root: contains both the live HUD and all modal overlays -->
+  <div id="xr-overlay" style="position:fixed; inset:0; pointer-events:none; z-index:5;">
+    <div id="hud-root">
+      <button type="button" id="telemetry-pill" aria-expanded="false">ARCORE // SCANNING</button>
+      <div id="hud-top-right">
+        <div id="hud-status" hidden></div>
+        <button type="button" id="realign-button" class="hud-pill-btn" hidden>RE-ALIGN</button>
+        <button type="button" id="pause-button" class="hud-pill-btn" hidden>PAUSE</button>
+      </div>
+      <div id="dock"></div>
     </div>
-    <div id="dock"></div>
   </div>
 
-  <!--
-    §3.11: camera + audio must start from a user gesture, not on page load.
-    This button is the ONLY thing visible before the user taps it; main.js
-    hides it and shows the 'loading' overlay immediately on click.
-  -->
-  <button id="start-button" style="position:absolute; inset:0; margin:auto; width:160px; height:56px;
-    font-size:16px; font-weight:800; border:none; border-radius:10px; background:#38bdf8; color:#0b1118;">
-    START
+  <!-- Camera + WebXR + Audio must start from a direct user gesture -->
+  <button id="start-button" style="position:absolute; inset:0; margin:auto; width:180px; height:56px;
+    font-size:15px; font-weight:800; letter-spacing:0.06em; border:none; border-radius:10px;
+    background:#38bdf8; color:#0b1118; z-index:20;">
+    START AR
   </button>
 
   <script type="module" src="src/main.js"></script>

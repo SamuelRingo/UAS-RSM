@@ -1,42 +1,28 @@
 /**
- * AEGIS-AR board mesh construction (Blueprint v2.2 §3.5-§3.7, §4.6).
+ * AEGIS-AR board mesh construction — WebXR Tabletop Edition.
  *
- * Everything here lives INSIDE mindarThree.addAnchor(0).group ("boardRoot"
- * per §3.5) and is expressed in board units, where board width = 1.0 — the
- * SAME units calibration.js and simulation.js already use. No extra scale
- * factor is needed anywhere in this file; that is the one simplification
- * MindAR's own normalization gives us for free.
- *
- * §3.7 pooling rule applies here too: this module BUILDS geometry once at
- * level-load time; it must never be called again mid-wave.
+ * Geometry remains expressed in normalized board units (width = 1.0) so
+ * calibration.js and simulation.js coordinates map 1:1. main.js mounts
+ * boardRoot inside xrAnchorGroup (scaled by 0.297 m and rotated -90° around X)
+ * so every mesh lands flush on the printed 29.7 cm x 21.0 cm A4 sheet.
  */
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'; // §3.1: this three version's merge fn name (see vendor/VENDOR.md)
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
-const PAD_VISUAL_RADIUS = 0.03;     // small physical marker, distinct from the hit radius below
-const PAD_HIT_RADIUS = 0.072;       // §3.8: oversized invisible tap target, ~21mm on paper
-const TRENCH_HEIGHT = 0.008;        // §4.6
+const PAD_VISUAL_RADIUS = 0.03;
+const PAD_HIT_RADIUS = 0.072;
+const TRENCH_HEIGHT = 0.008;
 const TRENCH_WIDTH = 0.012;
 
-/**
- * §8 "redundant encoding: turrets... differ by silhouette AND color, with
- * text labels, for color-blind players." Phase 1 only changed color
- * (setPadVisualState tinting one cylinder) — that alone fails this
- * requirement for a color-blind player. Phase 4 fixes it: one mesh per
- * turret type (+ an EMPTY placeholder), built once, toggled visible/hidden
- * exactly like pools.js already does for enemy types (same pattern, reused
- * rather than reinvented) so this still allocates nothing per frame.
- */
 function buildPadTypeGeometry(type) {
   switch (type) {
-    case 'pulse':  return new THREE.ConeGeometry(PAD_VISUAL_RADIUS * 0.8, 0.02, 8);       // spike — fast/direct
-    case 'cryo':   return new THREE.TorusGeometry(PAD_VISUAL_RADIUS * 0.65, 0.008, 8, 16); // ring — area/aura
-    case 'cannon': return new THREE.BoxGeometry(PAD_VISUAL_RADIUS * 1.3, PAD_VISUAL_RADIUS * 1.3, 0.02); // block — heavy
-    default:       return new THREE.CylinderGeometry(PAD_VISUAL_RADIUS, PAD_VISUAL_RADIUS, 0.006, 24);   // EMPTY/LOCKED placeholder
+    case 'pulse':  return new THREE.ConeGeometry(PAD_VISUAL_RADIUS * 0.8, 0.02, 8);
+    case 'cryo':   return new THREE.TorusGeometry(PAD_VISUAL_RADIUS * 0.65, 0.008, 8, 16);
+    case 'cannon': return new THREE.BoxGeometry(PAD_VISUAL_RADIUS * 1.3, PAD_VISUAL_RADIUS * 1.3, 0.02);
+    default:       return new THREE.CylinderGeometry(PAD_VISUAL_RADIUS, PAD_VISUAL_RADIUS, 0.006, 24);
   }
 }
 
-/** Build the merged trench geometry for the whole path (§3.6, §4.6: one draw call). */
 function buildTrenchMesh(pathWaypoints) {
   const segmentGeoms = [];
   for (let i = 0; i < pathWaypoints.length - 1; i++) {
@@ -54,14 +40,10 @@ function buildTrenchMesh(pathWaypoints) {
   const mat = new THREE.MeshStandardMaterial({ color: 0x2a3a4a, metalness: 0.2, roughness: 0.7 });
   const mesh = new THREE.Mesh(merged, mat);
   mesh.receiveShadow = true;
+  mesh.castShadow = true;
   return mesh;
 }
 
-/**
- * Build one pad: FOUR visual meshes (EMPTY/pulse/cryo/cannon silhouettes,
- * only one visible at a time — see setPadVisualState) + an invisible
- * oversized hit cylinder for raycasting (§3.8).
- */
 function buildPad(padId, pos) {
   const group = new THREE.Group();
   group.position.set(pos.x, pos.y, 0);
@@ -69,18 +51,17 @@ function buildPad(padId, pos) {
   const byType = {};
   for (const key of ['empty', 'pulse', 'cryo', 'cannon']) {
     const geo = buildPadTypeGeometry(key === 'empty' ? null : key);
-    // CylinderGeometry/ConeGeometry have Y as their axis; rotate +90° around X so
-    // the flat empty pad disc lies on the XY board plane and cones point +Z.
     geo.rotateX(Math.PI / 2);
     const mat = new THREE.MeshStandardMaterial({ color: 0x4a6a8a, emissive: 0x14202c });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.z = key === 'empty' ? 0.003 : 0.01;
     mesh.visible = key === 'empty';
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
     group.add(mesh);
     byType[key] = mesh;
   }
 
-  // §3.8: oversized, invisible, writes neither color nor depth, but DOES block raycasts.
   const hitGeo = new THREE.CylinderGeometry(PAD_HIT_RADIUS, PAD_HIT_RADIUS, 0.05, 16);
   hitGeo.rotateX(Math.PI / 2);
   const hitMat = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
@@ -92,7 +73,6 @@ function buildPad(padId, pos) {
   return { group, byType, activeType: 'empty', hitMesh };
 }
 
-/** Build the Aegis Core: 3 shield rings + an octahedral crystal (§2.5). */
 function buildCore(corePos) {
   const group = new THREE.Group();
   group.position.set(corePos.x, corePos.y, 0.01);
@@ -101,14 +81,16 @@ function buildCore(corePos) {
   const crystalMat = new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x10b981, emissiveIntensity: 0.6 });
   const crystal = new THREE.Mesh(crystalGeo, crystalMat);
   crystal.position.z = 0.025;
+  crystal.castShadow = true;
   group.add(crystal);
 
-  const ringColors = [0x10b981, 0x10b981, 0x10b981]; // all 3 rings start at the "healthy" color (§2.5)
+  const ringColors = [0x10b981, 0x10b981, 0x10b981];
   const rings = ringColors.map((color, i) => {
     const ringGeo = new THREE.TorusGeometry(0.032 + i * 0.008, 0.002, 8, 32);
     const ringMat = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.4 });
     const ring = new THREE.Mesh(ringGeo, ringMat);
     ring.position.z = 0.015;
+    ring.castShadow = true;
     group.add(ring);
     return ring;
   });
@@ -116,12 +98,6 @@ function buildCore(corePos) {
   return { group, crystal, rings };
 }
 
-/**
- * Build the whole static board for one level.
- * @param pathWaypoints  board-unit waypoints (from calibration.loadWaypoints())
- * @param padPositions   { [padId]: {x,y} } (from calibration.loadPads())
- * @param activePadIds   level.pads — only these pads get built/shown
- */
 export function buildBoard(boardRoot, pathWaypoints, padPositions, activePadIds) {
   const trench = buildTrenchMesh(pathWaypoints);
   boardRoot.add(trench);
@@ -161,18 +137,13 @@ export function buildBoard(boardRoot, pathWaypoints, padPositions, activePadIds)
   return { trench, pads, padHitMeshes, core, dispose };
 }
 
-/**
- * Apply a LOCKED / EMPTY / RECONFIGURING / typed visual state to one pad's marker.
- * Phase 4: swaps which pre-built silhouette mesh is visible (§8 redundant
- * encoding), not just the tint — dock.js's text label is the third channel.
- */
 const TYPE_COLORS = { pulse: 0x38bdf8, cryo: 0x60e8ff, cannon: 0xf87171 };
 const LOCKED_COLOR = 0x555555;
 const EMPTY_COLOR = 0x4a6a8a;
 const RECONFIG_COLOR = 0xf59e0b;
 
 export function setPadVisualState(padVisual, { type, locked, reconfig = false }) {
-  const nextType = locked ? 'empty' : (type || 'empty'); // a locked pad shows the neutral silhouette, dimmed
+  const nextType = locked ? 'empty' : (type || 'empty');
   if (nextType !== padVisual.activeType) {
     padVisual.byType[padVisual.activeType].visible = false;
     padVisual.byType[nextType].visible = true;
@@ -187,7 +158,6 @@ export function setPadVisualState(padVisual, { type, locked, reconfig = false })
   mesh.material.emissive.setHex(emissive);
 }
 
-/** Dim a ring and shift the crystal color as the core takes damage (§2.5). */
 const CRYSTAL_COLORS_BY_HEARTS = { 3: 0x10b981, 2: 0xf59e0b, 1: 0xef4444, 0: 0xef4444 };
 
 export function updateCoreVisual(core, heartsRemaining, dt = 0) {
@@ -197,6 +167,6 @@ export function updateCoreVisual(core, heartsRemaining, dt = 0) {
   core.crystal.material.emissive.setHex(color);
   if (dt > 0) core.crystal.rotation.z += dt * 1.1;
   core.rings.forEach((ring, i) => {
-    ring.visible = i < clamped; // a lost ring disappears, per §2.5 "removes one ring"
+    ring.visible = i < clamped;
   });
 }
