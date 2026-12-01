@@ -24,7 +24,11 @@
   <div id="ar-container"></div>
 
   <div id="hud-root">
-    <div id="telemetry-pill">TARGET-00</div>
+    <button type="button" id="telemetry-pill" aria-expanded="false">TARGET-00 // SCANNING</button>
+    <div id="hud-top-right">
+      <div id="hud-status" hidden></div>
+      <button type="button" id="pause-button" class="hud-pill-btn" hidden>PAUSE</button>
+    </div>
     <div id="dock"></div>
   </div>
 

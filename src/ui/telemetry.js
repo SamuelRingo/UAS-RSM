@@ -46,6 +46,7 @@ export function buildTelemetry(root, pillEl) {
     tapTimes.push(now);
     if (tapTimes.length >= 3) {
       panel.hidden = !panel.hidden;
+      pillEl.setAttribute('aria-expanded', String(!panel.hidden));
       tapTimes = [];
     }
   });

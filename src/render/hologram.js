@@ -27,8 +27,10 @@ export function buildHologram(boardRoot) {
   const mat = new THREE.MeshBasicMaterial({ map: texture, transparent: true, opacity: 0.85, side: THREE.DoubleSide });
   const geo = new THREE.PlaneGeometry(0.5, 0.125); // 1024:256 aspect, sized to sit along the top margin
   const mesh = new THREE.Mesh(geo, mat);
-  mesh.position.set(0, 0.345, 0.02);
-  mesh.rotation.x = -THREE.MathUtils.degToRad(76); // §4.6: 76° pitch
+  // Positive +76° tilts the top away and the front normal toward the viewer (-Y, +Z);
+  // z = 0.08 keeps the bottom edge (~0.019) above the board plane without clipping.
+  mesh.position.set(0, 0.345, 0.08);
+  mesh.rotation.x = THREE.MathUtils.degToRad(76); // §4.6: 76° pitch toward viewer
   boardRoot.add(mesh);
 
   let lastKey = null; // §3.7: redraw only when the displayed values actually change
@@ -63,5 +65,11 @@ export function buildHologram(boardRoot) {
     texture.needsUpdate = true; // only set when a real redraw happened
   }
 
-  return { mesh, update };
+  function dispose() {
+    texture.dispose();
+    mat.dispose();
+    geo.dispose();
+  }
+
+  return { mesh, update, dispose };
 }

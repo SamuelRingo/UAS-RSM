@@ -30,10 +30,23 @@ export function buildDock(container, { padIds, onSelectType }) {
   const padEls = {};
   let openPicker = null; // padId currently showing its type picker, or null
 
+  function closePickers() {
+    if (openPicker !== null && padEls[openPicker]) {
+      padEls[openPicker].picker.hidden = true;
+      padEls[openPicker].el.setAttribute('aria-expanded', 'false');
+    }
+    openPicker = null;
+  }
+
   for (const padId of padIds) {
-    const padEl = document.createElement('div');
-    padEl.className = 'dock-pad';
-    padEl.dataset.padId = String(padId);
+    const padSlot = document.createElement('div');
+    padSlot.className = 'dock-pad-slot';
+
+    const padBtn = document.createElement('button');
+    padBtn.type = 'button';
+    padBtn.className = 'dock-pad';
+    padBtn.dataset.padId = String(padId);
+    padBtn.setAttribute('aria-expanded', 'false');
 
     const label = document.createElement('div');
     label.className = 'dock-pad__label';
@@ -49,32 +62,51 @@ export function buildDock(container, { padIds, onSelectType }) {
 
     const picker = document.createElement('div');
     picker.className = 'dock-pad__picker';
+    picker.id = `dock-picker-${padId}`;
     picker.hidden = true;
+    padBtn.setAttribute('aria-controls', picker.id);
+
     for (const type of TURRET_TYPES) {
       const btn = document.createElement('button');
+      btn.type = 'button';
       btn.className = `dock-type-btn dock-type-btn--${type}`;
       btn.textContent = S.turretLabel[type];
       btn.setAttribute('aria-label', S.setPadAriaLabel(padId, S.turretLabel[type]));
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         onSelectType(padId, type);
-        picker.hidden = true;
-        openPicker = null;
+        closePickers();
       });
       picker.appendChild(btn);
     }
 
-    padEl.addEventListener('click', () => {
-      if (padEl.classList.contains('dock-pad--locked')) return; // §8: locked pads ignore taps
-      if (openPicker !== null && openPicker !== padId) padEls[openPicker].picker.hidden = true;
-      picker.hidden = !picker.hidden;
-      openPicker = picker.hidden ? null : padId;
+    padBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (padBtn.classList.contains('dock-pad--locked')) return; // §8: locked pads ignore taps
+      const willOpen = picker.hidden;
+      closePickers();
+      if (willOpen) {
+        picker.hidden = false;
+        padBtn.setAttribute('aria-expanded', 'true');
+        openPicker = padId;
+      }
     });
 
-    padEl.append(label, status, ring, picker);
-    container.appendChild(padEl);
-    padEls[padId] = { el: padEl, label, status, ring, picker };
+    padBtn.append(label, status, ring);
+    padSlot.append(padBtn, picker);
+    container.appendChild(padSlot);
+    padEls[padId] = {
+      el: padBtn, slot: padSlot, label, status, ring, picker,
+      lastStatus: null, lastLocked: null, lastProgress: null,
+    };
   }
+
+  function onDocumentClick(ev) {
+    if (openPicker !== null && !container.contains(ev.target)) {
+      closePickers();
+    }
+  }
+  document.addEventListener('click', onDocumentClick);
 
   /**
    * Reflect the simulation's pad snapshot onto the dock. Called once per
@@ -87,20 +119,39 @@ export function buildDock(container, { padIds, onSelectType }) {
       const ui = padEls[pad.id];
       if (!ui) continue;
       const locked = simTimeSec < (pad.unlockAt || 0);
-      ui.el.classList.toggle('dock-pad--locked', locked);
+      if (ui.lastLocked !== locked) {
+        ui.lastLocked = locked;
+        ui.el.classList.toggle('dock-pad--locked', locked);
+        ui.el.disabled = locked;
+        if (locked && openPicker === pad.id) closePickers();
+      }
       if (locked) {
-        ui.status.textContent = S.padStatusLocked(Math.ceil(pad.unlockAt - simTimeSec));
+        const nextText = S.padStatusLocked(Math.ceil(pad.unlockAt - simTimeSec));
+        if (ui.lastStatus !== nextText) { ui.lastStatus = nextText; ui.status.textContent = nextText; }
         ui.ring.hidden = true;
       } else if (pad.reconfig > 0) {
-        ui.status.textContent = S.padStatusReconfiguring;
+        if (ui.lastStatus !== S.padStatusReconfiguring) {
+          ui.lastStatus = S.padStatusReconfiguring;
+          ui.status.textContent = S.padStatusReconfiguring;
+        }
         ui.ring.hidden = false;
-        ui.ring.style.setProperty('--progress', String(1 - pad.reconfig / 1.5)); // RECONFIG_SECONDS
+        const pct = Math.max(0, Math.min(1, 1 - pad.reconfig / 1.5)).toFixed(2); // RECONFIG_SECONDS
+        if (ui.lastProgress !== pct) {
+          ui.lastProgress = pct;
+          ui.ring.style.setProperty('--progress', pct);
+        }
       } else {
-        ui.status.textContent = pad.type ? S.turretLabel[pad.type] : S.padStatusEmpty;
+        const nextText = pad.type ? S.turretLabel[pad.type] : S.padStatusEmpty;
+        if (ui.lastStatus !== nextText) { ui.lastStatus = nextText; ui.status.textContent = nextText; }
         ui.ring.hidden = true;
       }
     }
   }
 
-  return { sync, padEls };
+  function destroy() {
+    document.removeEventListener('click', onDocumentClick);
+    closePickers();
+  }
+
+  return { sync, padEls, closePickers, destroy };
 }

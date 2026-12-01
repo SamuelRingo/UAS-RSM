@@ -97,6 +97,8 @@ export function createSim(levelDef, path, padPositions, TURRETS, ENEMIES) {
   function applyInputs() {
     for (const cmd of inputQueue) {
       if (cmd.t === 'swap') {
+        if (state.phase === 'VICTORY' || state.phase === 'DEFEAT') continue;
+        if (!TURRETS[cmd.type]) continue;
         const pad = state.pads.find((p) => p.id === cmd.pad);
         if (!pad) continue;
         if (state.time < pad.unlockAt) {
@@ -163,13 +165,19 @@ export function createSim(levelDef, path, padPositions, TURRETS, ENEMIES) {
     // --- breach / core integrity (§2.5) ---
     state.enemies = state.enemies.filter((e) => {
       if (e.progress >= path.total) {
-        state.hearts -= 1;
-        emit('breach', { enemyType: e.type });
-        if (state.hearts <= 0) { state.phase = 'DEFEAT'; emit('defeat', {}); }
+        if (state.phase === 'PLAYING') {
+          state.hearts = Math.max(0, state.hearts - 1);
+          emit('breach', { enemyType: e.type });
+          if (state.hearts <= 0) {
+            state.phase = 'DEFEAT';
+            emit('defeat', {});
+          }
+        }
         return false;
       }
       return true;
     });
+    if (state.phase !== 'PLAYING') return;
 
     // --- pads ---
     for (const pad of state.pads) {
@@ -210,7 +218,6 @@ export function createSim(levelDef, path, padPositions, TURRETS, ENEMIES) {
       } else if (pad.type === 'cryo') {
         pad.cryoTimer -= dt;
         if (pad.cryoTimer <= 0) {
-          pad.cryoTimer = w.pulseInterval;
           let any = false;
           for (const e of state.enemies) {
             if (dist(pad.pos, e.pos) <= w.auraRadius) {
@@ -221,7 +228,10 @@ export function createSim(levelDef, path, padPositions, TURRETS, ENEMIES) {
               emit('hit', { pad: pad.id, enemy: e.id, dmg, pos: { ...e.pos } });
             }
           }
-          if (any) emit('fire', { pad: pad.id, kind: 'cryo', pos: { ...pad.pos } });
+          if (any) {
+            pad.cryoTimer = w.pulseInterval;
+            emit('fire', { pad: pad.id, kind: 'cryo', pos: { ...pad.pos } });
+          }
         }
       }
     }
@@ -257,7 +267,44 @@ export function createSim(levelDef, path, padPositions, TURRETS, ENEMIES) {
   }
 
   function drainEvents() { const ev = state.events; state.events = []; return ev; }
-  function snapshot() { return JSON.parse(JSON.stringify(state)); }
+  function snapshot() {
+    return {
+      time: state.time,
+      phase: state.phase,
+      hearts: state.hearts,
+      remainingEnemies: (state.spawnQueue.length - state.spawnIdx) + state.enemies.length,
+      totalEnemies: state.spawnQueue.length,
+      pads: state.pads.map((p) => ({
+        id: p.id,
+        pos: { x: p.pos.x, y: p.pos.y },
+        type: p.type,
+        cooldown: p.cooldown,
+        reconfig: p.reconfig,
+        cryoTimer: p.cryoTimer,
+        unlockAt: p.unlockAt,
+      })),
+      enemies: state.enemies.map((e) => ({
+        id: e.id,
+        type: e.type,
+        hp: e.hp,
+        maxHp: e.maxHp,
+        speed: e.speed,
+        radius: e.radius,
+        armored: e.armored,
+        progress: e.progress,
+        pos: { x: e.pos.x, y: e.pos.y },
+        slowUntil: e.slowUntil,
+      })),
+      projectiles: state.projectiles.map((pr) => ({
+        id: pr.id,
+        kind: pr.kind,
+        targetPos: { x: pr.targetPos.x, y: pr.targetPos.y },
+        travelTime: pr.travelTime,
+        elapsed: pr.elapsed,
+        padId: pr.padId,
+      })),
+    };
+  }
 
   return { input, step, drainEvents, snapshot, _state: state };
 }

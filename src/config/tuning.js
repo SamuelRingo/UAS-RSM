@@ -11,14 +11,15 @@
  *      one CANNON pad helping — silently defeating LVL04's "no static loadout" test.
  *      PULSE now does zero damage to armored targets: CANNON is the only answer to armor.
  *
- *   2. Pad standoff distance from the track: tuned to 0.125 board units.
- *      This is NOT given anywhere in the blueprint (pad/track geometry comes from real
- *      calibration in production — see calibration.js). 0.125 was chosen so that:
- *        - CANNON vs an unslowed Runner (speed 0.105) still misses (displacement ≈0.033,
- *          above the splash+radius threshold ≈0.028) — §2.2's CANNON-miss invariant.
- *        - CANNON vs an unslowed Breaker (speed 0.044) still hits (displacement ≈0.014).
- *        - PULSE (range 0.13) and CRYO (aura 0.12) still get a non-zero engagement
- *          window (both are tangent-or-inside at this distance).
+ *   2. CANNON shellSpeed: 0.40 -> 0.25 (calibrated to aegis-ar-map.png).
+ *      On the real 842x595 switchback map, pads sit at ~0.084-0.100 board units
+ *      from the path (rather than 0.125). At shellSpeed 0.40, displacement during
+ *      flight was <= 0.026, below splash+radius (0.028), so CANNON hit unslowed
+ *      Runners. At shellSpeed 0.25:
+ *        - CANNON vs an unslowed Runner (speed 0.105) at min standoff 0.084:
+ *          displacement = 0.035 > 0.028 -> MISSES (§2.2 CANNON-miss invariant).
+ *        - CANNON vs a CRYO-slowed Runner (speed 0.0504) -> HITS (displacement <= 0.020).
+ *        - CANNON vs an unslowed Breaker (speed 0.044) -> HITS (displacement <= 0.025 <= 0.034).
  *
  * All 5 levels' acceptance tests pass as of this revision (verified by
  * tools/balance.mjs). LVL05's fix was a pad-lock mechanic in levels.js /
@@ -51,7 +52,7 @@ export const TURRETS = {
     cooldown: 1.35,
     damage: 95,
     armorMul: 1.0,
-    shellSpeed: 0.40,
+    shellSpeed: 0.25,
     splashRadius: 0.012,
   },
 };

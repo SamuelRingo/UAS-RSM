@@ -164,8 +164,10 @@ populateLabelSelect();
 fileInput.addEventListener('change', (ev) => {
   const file = ev.target.files[0];
   if (!file) return;
+  const url = URL.createObjectURL(file);
   const img = new Image();
   img.onload = () => {
+    URL.revokeObjectURL(url);
     state.img = img;
     state.W = img.naturalWidth;
     state.H = img.naturalHeight;
@@ -175,7 +177,7 @@ fileInput.addEventListener('change', (ev) => {
     canvas.height = state.H;
     redraw();
   };
-  img.src = URL.createObjectURL(file);
+  img.src = url;
 });
 
 canvas.addEventListener('click', (ev) => {

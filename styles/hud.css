@@ -18,12 +18,21 @@
    be covered if that assumption is ever violated. */
 #start-button { z-index: 20; }
 
-html, body {
+html {
   margin: 0;
   width: 100%;
   height: 100dvh;
   overflow: hidden;
   background: #000;
+}
+
+body {
+  margin: 0;
+  width: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  /* Must remain transparent so MindAR's camera <video> is never obscured. */
+  background: transparent;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   touch-action: manipulation;
 }
@@ -33,6 +42,8 @@ html, body {
   inset: 0;
   width: 100%;
   height: 100dvh;
+  z-index: 0;
+  background: transparent;
 }
 
 #hud-root {
@@ -56,9 +67,13 @@ html, body {
   pointer-events: auto;
 }
 
+.dock-pad-slot {
+  position: relative;
+}
+
 .dock-pad {
-  min-width: 44px;
-  min-height: 44px;
+  min-width: 56px;
+  min-height: 48px;
   padding: 6px 10px;
   border-radius: 10px;
   background: rgba(20, 28, 38, 0.82); /* flat semi-opaque, NOT backdrop-filter, by default */
@@ -66,7 +81,8 @@ html, body {
   text-align: center;
   cursor: pointer;
   position: relative;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font: inherit;
 }
 #hud-root.quality-high .dock-pad.--blur {
   backdrop-filter: blur(10px); /* HIGH-tier opt-in only, never the default (§3.9) */
@@ -74,26 +90,46 @@ html, body {
 .dock-pad--locked { opacity: 0.45; cursor: not-allowed; }
 .dock-pad__label { font-size: 13px; font-weight: 700; }
 .dock-pad__status { font-size: 12px; opacity: 0.85; margin-top: 2px; }
-.dock-pad__ring { width: 18px; height: 18px; margin: 4px auto 0; border-radius: 50%;
-  border: 2px solid rgba(255,255,255,0.25); border-top-color: #38bdf8; }
+.dock-pad__ring {
+  width: 18px; height: 18px; margin: 4px auto 0; border-radius: 50%;
+  background: conic-gradient(#38bdf8 calc(var(--progress, 0) * 100%), rgba(255, 255, 255, 0.18) 0);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+}
 .dock-pad__picker {
-  position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%);
-  display: flex; gap: 6px; background: rgba(12, 18, 26, 0.92); padding: 6px; border-radius: 8px;
+  position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%);
+  display: flex; gap: 6px; background: rgba(12, 18, 26, 0.94); padding: 6px; border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  z-index: 6;
 }
 .dock-type-btn {
-  min-width: 44px; min-height: 44px; border-radius: 6px; border: none; font-size: 12px;
+  min-width: 44px; min-height: 44px; padding: 0 10px; border-radius: 6px; border: none; font-size: 12px;
   font-weight: 700; color: #0b1118; cursor: pointer;
 }
 .dock-type-btn--pulse  { background: #38bdf8; }
 .dock-type-btn--cryo   { background: #60e8ff; }
 .dock-type-btn--cannon { background: #f87171; }
 
-/* ---------- Telemetry pill + panel (§5.3) ---------- */
+/* ---------- Top HUD & Telemetry pill + panel (§5.3) ---------- */
 
 #telemetry-pill {
   position: absolute; top: calc(10px + env(safe-area-inset-top)); left: 10px;
+  min-height: 36px; padding: 6px 10px; border-radius: 8px; background: rgba(20, 28, 38, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #9fd8ff; font-size: 12px; font-weight: 600; pointer-events: auto; cursor: pointer;
+}
+#hud-top-right {
+  position: absolute; top: calc(10px + env(safe-area-inset-top)); right: 10px;
+  display: flex; align-items: center; gap: 8px; pointer-events: none;
+}
+#hud-status {
   padding: 6px 10px; border-radius: 8px; background: rgba(20, 28, 38, 0.82);
-  color: #9fd8ff; font-size: 12px; pointer-events: auto; cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.12); color: #e8f1fa; font-size: 12px; font-weight: 700;
+}
+.hud-pill-btn {
+  min-width: 44px; min-height: 44px; padding: 0 12px; border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(20, 28, 38, 0.88);
+  color: #e8f1fa; font-size: 12px; font-weight: 700; cursor: pointer; pointer-events: auto;
 }
 .telemetry-panel {
   position: absolute; top: calc(44px + env(safe-area-inset-top)); left: 10px;
@@ -125,6 +161,7 @@ html, body {
  * both the earlier "Camera Access Needed on load, no prompt" report AND why
  * the prompt stopped appearing entirely after arLoadError was added last.
  */
+[hidden],
 .overlay[hidden],
 #start-button[hidden] { display: none !important; }
 
@@ -137,10 +174,12 @@ html, body {
 .overlay__title { font-size: 20px; font-weight: 800; margin: 0 0 10px; }
 .overlay__countdown { font-size: 48px; font-weight: 800; margin-top: 12px; }
 .overlay__bestrun { font-size: 13px; opacity: 0.85; margin-top: 4px; }
+.overlay__actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
 .overlay__btn {
   min-width: 44px; min-height: 44px; margin-top: 14px; padding: 0 20px; border-radius: 8px;
   border: none; background: #38bdf8; color: #0b1118; font-weight: 700; font-size: 14px; cursor: pointer;
 }
+.overlay__btn--secondary { background: #2a3a4a; color: #e8f1fa; }
 .overlay__progress { width: 200px; height: 6px; background: rgba(255,255,255,0.15); border-radius: 4px; margin-top: 14px; overflow: hidden; }
 .overlay__progress-bar { height: 100%; width: 0%; background: #38bdf8; transition: width 0.2s; }
 .board-silhouette { width: 220px; height: 156px; margin: 0 auto 14px; border: 2px dashed rgba(255,255,255,0.5); border-radius: 8px; }

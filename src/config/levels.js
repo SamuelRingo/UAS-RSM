@@ -64,9 +64,8 @@ export const LEVELS = [
       { t: 0.0, pad: 1, type: 'pulse' },
       { t: 0.0, pad: 2, type: 'pulse' },
     ],
-    // RELAXED for demo map: original "no all-CANNON" cannot be enforced.
-    // accept is null so balance.mjs does not fail the gate on this map.
-    accept: null,
+    // Now enforced on the real calibrated map (shellSpeed 0.25): all-CANNON gets 0 hearts.
+    accept: { noAllOf: { type: 'cannon', minHearts: 3 } },
   },
   {
     id: 4,

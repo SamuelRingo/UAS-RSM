@@ -34,7 +34,11 @@ export function createSynth(audioCtx) {
   function stealOldestVoiceIfFull() {
     if (activeVoices.length < MAX_CONCURRENT_VOICES) return;
     const oldest = activeVoices.shift();
-    try { oldest.osc.stop(audioCtx.currentTime); } catch { /* already stopped — fine */ }
+    try {
+      oldest.gain.gain.cancelScheduledValues(audioCtx.currentTime);
+      oldest.gain.gain.setValueAtTime(0.0001, audioCtx.currentTime);
+      oldest.osc.stop(audioCtx.currentTime);
+    } catch { /* already stopped — fine */ }
   }
 
   /** One simple decaying-envelope oscillator voice. The building block for every SFX below. */

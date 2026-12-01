@@ -69,10 +69,12 @@ function buildPad(padId, pos) {
   const byType = {};
   for (const key of ['empty', 'pulse', 'cryo', 'cannon']) {
     const geo = buildPadTypeGeometry(key === 'empty' ? null : key);
-    if (key !== 'empty') geo.rotateX(Math.PI / 2); // stand the silhouette upright on the board plane
+    // CylinderGeometry/ConeGeometry have Y as their axis; rotate +90° around X so
+    // the flat empty pad disc lies on the XY board plane and cones point +Z.
+    geo.rotateX(Math.PI / 2);
     const mat = new THREE.MeshStandardMaterial({ color: 0x4a6a8a, emissive: 0x14202c });
     const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.z = 0.003;
+    mesh.position.z = key === 'empty' ? 0.003 : 0.01;
     mesh.visible = key === 'empty';
     group.add(mesh);
     byType[key] = mesh;
@@ -137,39 +139,64 @@ export function buildBoard(boardRoot, pathWaypoints, padPositions, activePadIds)
   const core = buildCore(corePos);
   boardRoot.add(core.group);
 
-  return { trench, pads, padHitMeshes, core };
+  function dispose() {
+    trench.geometry.dispose();
+    trench.material.dispose();
+    for (const p of Object.values(pads)) {
+      for (const m of Object.values(p.byType)) {
+        m.geometry.dispose();
+        m.material.dispose();
+      }
+      p.hitMesh.geometry.dispose();
+      p.hitMesh.material.dispose();
+    }
+    core.crystal.geometry.dispose();
+    core.crystal.material.dispose();
+    for (const r of core.rings) {
+      r.geometry.dispose();
+      r.material.dispose();
+    }
+  }
+
+  return { trench, pads, padHitMeshes, core, dispose };
 }
 
 /**
- * Apply a LOCKED / EMPTY / typed visual state to one pad's marker.
+ * Apply a LOCKED / EMPTY / RECONFIGURING / typed visual state to one pad's marker.
  * Phase 4: swaps which pre-built silhouette mesh is visible (§8 redundant
  * encoding), not just the tint — dock.js's text label is the third channel.
  */
 const TYPE_COLORS = { pulse: 0x38bdf8, cryo: 0x60e8ff, cannon: 0xf87171 };
 const LOCKED_COLOR = 0x555555;
 const EMPTY_COLOR = 0x4a6a8a;
+const RECONFIG_COLOR = 0xf59e0b;
 
-export function setPadVisualState(padVisual, { type, locked }) {
+export function setPadVisualState(padVisual, { type, locked, reconfig = false }) {
   const nextType = locked ? 'empty' : (type || 'empty'); // a locked pad shows the neutral silhouette, dimmed
   if (nextType !== padVisual.activeType) {
     padVisual.byType[padVisual.activeType].visible = false;
     padVisual.byType[nextType].visible = true;
     padVisual.activeType = nextType;
   }
-  const color = locked ? LOCKED_COLOR : (type ? TYPE_COLORS[type] : EMPTY_COLOR);
+  const color = locked
+    ? LOCKED_COLOR
+    : (reconfig ? RECONFIG_COLOR : (type ? TYPE_COLORS[type] : EMPTY_COLOR));
+  const emissive = locked ? 0x000000 : (reconfig ? 0x663c00 : color);
   const mesh = padVisual.byType[nextType];
   mesh.material.color.setHex(color);
-  mesh.material.emissive.setHex(locked ? 0x000000 : color);
+  mesh.material.emissive.setHex(emissive);
 }
 
 /** Dim a ring and shift the crystal color as the core takes damage (§2.5). */
 const CRYSTAL_COLORS_BY_HEARTS = { 3: 0x10b981, 2: 0xf59e0b, 1: 0xef4444, 0: 0xef4444 };
 
-export function updateCoreVisual(core, heartsRemaining) {
-  const color = CRYSTAL_COLORS_BY_HEARTS[Math.max(0, heartsRemaining)];
+export function updateCoreVisual(core, heartsRemaining, dt = 0) {
+  const clamped = Math.min(3, Math.max(0, heartsRemaining));
+  const color = CRYSTAL_COLORS_BY_HEARTS[clamped];
   core.crystal.material.color.setHex(color);
   core.crystal.material.emissive.setHex(color);
+  if (dt > 0) core.crystal.rotation.z += dt * 1.1;
   core.rings.forEach((ring, i) => {
-    ring.visible = i < heartsRemaining; // a lost ring disappears, per §2.5 "removes one ring"
+    ring.visible = i < clamped; // a lost ring disappears, per §2.5 "removes one ring"
   });
 }

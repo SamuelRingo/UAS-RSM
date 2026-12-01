@@ -26,8 +26,12 @@ export function createLoop({ onFixedStep, onRender }) {
 
   function tick(nowMs) {
     if (!running) return;
-    if (lastTime === null) lastTime = nowMs;
-    let frameDt = (nowMs - lastTime) / 1000;
+    if (lastTime === null) {
+      lastTime = nowMs;
+      fpsWindowStart = nowMs;
+      worstFrameWindowStart = nowMs;
+    }
+    let frameDt = Math.max(0, (nowMs - lastTime) / 1000);
     lastTime = nowMs;
     if (frameDt > MAX_FRAME_DT) frameDt = MAX_FRAME_DT;
 

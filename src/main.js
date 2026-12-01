@@ -65,6 +65,7 @@ const TIER_PIXEL_RATIO_CAP = { HIGH: 2, MED: 1.5, LOW: 1 };
 
 async function boot() {
   document.getElementById('start-button').hidden = true;
+  overlays.setLoadingProgress(20);
   overlays.show('loading');
 
   // §3.10: AudioContext must be created/resumed inside the SAME user gesture that starts the camera.
@@ -75,51 +76,49 @@ async function boot() {
   const filterParams = readFilterParamsFromURL();
   const mindarThree = new MindARThree({
     container: document.getElementById('ar-container'),
-    // assets/targets.mind now exists — compiled from the user's real example artwork
-    // (assets/aegis-ar-map.png — the final demo map). Calibration is in
-    // src/config/calibration.js. Balance limitations are documented in
-    // NOTES.md "Demo balance notes (final map)".
     imageTargetSrc: './assets/targets.mind',
+    // Disable MindAR's built-in overlays so they don't duplicate/conflict with overlays.js.
+    uiLoading: 'no',
+    uiScanning: 'no',
+    uiError: 'no',
     ...filterParams,
   });
 
-  // BUG FIX (reported: "Camera Access Needed" shown even though OS/browser camera
-  // permission was already granted and no prompt appeared). Root cause: this catch
-  // was treating EVERY failure inside mindarThree.start() as a camera-permission
-  // problem, and never logged the real error — so there was no way to tell a true
-  // getUserMedia failure apart from targets.mind failing to fetch/compile, which is
-  // a completely different step inside the SAME start() call (confirmed by reading
-  // MindAR's own source: start() is `await this._startVideo(); await this._startAR();`
-  // — a failure in EITHER one lands in this one catch).
-  //
-  // Key fact from that same source read (see vendor/VENDOR.md): when the CAMERA step
-  // itself fails, MindAR swallows the real browser error internally — it only
-  // console.logs "getUserMedia error" and then calls `reject()` with NO argument.
-  // So if our `err` here is genuinely undefined/null, it's that path, and the real
-  // reason (NotAllowedError, NotFoundError, already-in-use, etc.) is only visible in
-  // the browser console, not to this code. If `err` IS a real Error object, it did
-  // NOT come from the camera step — it came from _startAR() (asset loading/compiling
-  // targets.mind), which is a much more likely cause of "no permission prompt, but
-  // still fails" since permission is normally remembered per-origin after the first grant.
+  overlays.setLoadingProgress(55);
   try {
     await mindarThree.start();
   } catch (err) {
     overlays.hide('loading');
     console.error('[AEGIS-AR] mindarThree.start() failed:', err);
     if (err) {
-      // A real Error object means the camera itself started fine — this is an
-      // asset-loading/compile failure, not a permission problem. Showing "permission
-      // needed" here would be actively misleading, which is exactly what was reported.
       overlays.show('arLoadError');
     } else {
-      // err is undefined/null: this is MindAR's own swallowed-error camera path.
       overlays.show('permission'); // §3.11: camera denied / no camera / getUserMedia failure
     }
     return;
   }
+  overlays.setLoadingProgress(100);
 
   const { renderer, scene, camera } = mindarThree;
+  // Guarantee video sits behind the transparent WebGL canvas inside #ar-container,
+  // and ensure autoplay/inline flags hold even on stricter mobile browsers.
+  if (mindarThree.video) {
+    mindarThree.video.style.zIndex = '0';
+    mindarThree.video.muted = true;
+    mindarThree.video.playsInline = true;
+    mindarThree.video.play?.().catch(() => {});
+  }
+  renderer.domElement.style.zIndex = '1';
+  renderer.setClearColor(0x000000, 0);
+  // CSS3DRenderer sits over the WebGL canvas in #ar-container; disable its pointer interception
+  // so 3D pad-tap raycasting on renderer.domElement works.
+  if (mindarThree.cssRenderer?.domElement) {
+    mindarThree.cssRenderer.domElement.style.zIndex = '2';
+    mindarThree.cssRenderer.domElement.style.pointerEvents = 'none';
+  }
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, TIER_PIXEL_RATIO_CAP[qualityTier])); // §3.6
+  renderer.shadowMap.enabled = qualityTier !== 'LOW';
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   // §3.6: no ACES tone mapping by default — it can desaturate colors against the paper.
   renderer.toneMapping = THREE.NoToneMapping;
 
@@ -132,6 +131,9 @@ async function boot() {
 
   const anchor = mindarThree.addAnchor(0); // §3.5: bind directly, zero smoothing wrappers
   const boardRoot = anchor.group;
+  const telemetryPill = document.getElementById('telemetry-pill');
+  const hudStatusEl = document.getElementById('hud-status');
+  const pauseBtn = document.getElementById('pause-button');
 
   overlays.hide('loading');
   overlays.show('scanning');
@@ -145,6 +147,7 @@ async function boot() {
 
   anchor.onTargetFound = () => {
     telemetry.recordFound();
+    telemetryPill.textContent = S.statusLocked;
     if (pauseLostTimer) { clearTimeout(pauseLostTimer); pauseLostTimer = null; }
     if (firstFind) {
       firstFind = false;
@@ -157,8 +160,14 @@ async function boot() {
   };
   anchor.onTargetLost = () => {
     telemetry.recordLost();
+    telemetryPill.textContent = S.statusScanning;
+    if (uiState.current === States.PAUSED_LOST) {
+      overlays.cancelRelockCountdown();
+      return;
+    }
     if (uiState.current !== States.PLAYING) return;
     pauseLostTimer = setTimeout(() => {
+      pauseLostTimer = null;
       uiState.requestPauseLost();
     }, 500);
   };
@@ -169,24 +178,29 @@ async function boot() {
   let padPositions = null;
   let board = null;
   let pools = null;
+  let lighting = null;
+  let shadowCatcher = null;
   let dock = null;
   let hologram = null;
   let padInput = null;
+  let onboarding = null;
   let currentLevelIndex = 0;
 
   function disposeBoard() {
+    overlays.cancelRelockCountdown();
+    if (pauseLostTimer) { clearTimeout(pauseLostTimer); pauseLostTimer = null; }
+    if (onboarding) { onboarding.dispose(); onboarding = null; }
+    if (dock) { dock.destroy(); dock = null; }
+    if (padInput) { padInput.detach(); padInput = null; }
     if (!board) return;
     disposeEnvironment(scene); // §3.7: dispose the PMREM texture before the next level builds a new one
-    if (hologram) {
-      // Unlike pools.js's module-level shared geometries/materials (see NOTES.md for why those are
-      // deliberately left undisposed), buildHologram() allocates a FRESH canvas/texture/material
-      // per level — safe and correct to dispose here, so it is (§3.7).
-      hologram.mesh.material.map.dispose();
-      hologram.mesh.material.dispose();
-      hologram.mesh.geometry.dispose();
-    }
-    boardRoot.clear(); // Phase 1 simplification: full rebuild per level (levels change rarely, unlike per-frame entities)
-    if (padInput) padInput.detach();
+    if (hologram) { hologram.dispose(); hologram = null; }
+    if (pools) { pools.dispose(); pools = null; }
+    if (lighting) { lighting.dispose(); lighting = null; }
+    if (shadowCatcher) { shadowCatcher.dispose(); shadowCatcher = null; }
+    board.dispose();
+    board = null;
+    boardRoot.clear();
   }
 
   function loadLevel(levelIndex) {
@@ -198,12 +212,15 @@ async function boot() {
     padPositions = loadPads();
     sim = createSim(level, path, padPositions, TURRETS, ENEMIES);
 
-    buildLighting(boardRoot, qualityTier);
-    buildShadowCatcher(boardRoot, qualityTier);
+    lighting = buildLighting(boardRoot, qualityTier);
+    shadowCatcher = buildShadowCatcher(boardRoot, qualityTier);
     buildEnvironment(renderer, scene, qualityTier); // §4.5/§6: HIGH/MED only — LOW is a no-op inside this call
     board = buildBoard(boardRoot, path.waypoints, padPositions, level.pads);
     pools = createPools(boardRoot, qualityTier); // tier decides whether blob-shadow pool exists (LOW only)
     hologram = buildHologram(boardRoot); // §3.6/§4.6
+
+    // §3.7: warm up shader compilation for this level's meshes before wave start.
+    renderer.compile(scene, camera);
 
     dock = buildDock(document.getElementById('dock'), {
       padIds: level.pads,
@@ -214,12 +231,12 @@ async function boot() {
       onPadTap: (padId) => dock.padEls[padId]?.el.click(), // secondary path reuses the dock's own picker (D9)
     });
 
-    uiState.startPrep(); // TITLE/VICTORY/GAMEOVER -> PREP; §2.4 "PREP: tracking loss does nothing"
+    uiState.startPrep(); // TITLE/VICTORY/GAMEOVER/PAUSED_* -> PREP; §2.4 "PREP: tracking loss does nothing"
     // §8: guided LVL01 onboarding only (level index 0); every other level skips straight to PREP's
     // START WAVE button. maybeShowOnboarding itself also no-ops instantly once the player has seen
     // it before (localStorage flag), so this call is always safe to make unconditionally here.
     if (levelIndex === 0) {
-      maybeShowOnboarding(hudRoot, dock.padEls, showPrepStartButton);
+      onboarding = maybeShowOnboarding(hudRoot, dock.padEls, showPrepStartButton);
     } else {
       showPrepStartButton();
     }
@@ -231,10 +248,11 @@ async function boot() {
     document.getElementById('prep-start-btn')?.remove(); // guard against a stray button from a previous loadLevel()
     const btn = document.createElement('button');
     btn.id = 'prep-start-btn';
+    btn.type = 'button';
     btn.textContent = S.startWave;
     btn.className = 'overlay__btn';
     btn.style.position = 'absolute';
-    btn.style.bottom = 'calc(70px + env(safe-area-inset-bottom))';
+    btn.style.bottom = 'calc(144px + env(safe-area-inset-bottom))';
     btn.style.left = '50%';
     btn.style.transform = 'translateX(-50%)';
     btn.style.pointerEvents = 'auto';
@@ -248,22 +266,48 @@ async function boot() {
 
   function onStateChange(next) {
     hudRoot.classList.toggle('quality-high', qualityTier === 'HIGH');
+    hudStatusEl.hidden = next === States.BOOT || next === States.SCANNING;
+    pauseBtn.hidden = next !== States.PLAYING;
+    if (next !== States.PAUSED_LOST) overlays.hide('relock');
+    if (next !== States.PAUSED_USER) overlays.hide('paused');
     if (next === States.PAUSED_LOST) overlays.show('relock');
-    if (next === States.PLAYING) overlays.hide('relock');
+    if (next === States.PAUSED_USER) overlays.show('paused');
+    if (next === States.VICTORY) {
+      dock?.closePickers();
+      overlays.setVictoryMode({ isFinal: currentLevelIndex === LEVELS.length - 1 });
+      overlays.show('victory');
+    }
+    if (next === States.GAMEOVER) {
+      dock?.closePickers();
+      overlays.show('gameover');
+    }
   }
 
+  function pauseByUser() {
+    if (uiState.current !== States.PLAYING) return;
+    uiState.requestPauseUser();
+    if (audioCtx.state === 'running') audioCtx.suspend();
+  }
+  function resumeByUser() {
+    if (uiState.current !== States.PAUSED_USER) return;
+    uiState.resumeFromUser();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+  }
+
+  pauseBtn.addEventListener('click', pauseByUser);
+  overlays.layers.paused.querySelector('[data-action="resume"]').addEventListener('click', resumeByUser);
+  overlays.layers.paused.querySelector('[data-action="restart"]').addEventListener('click', () => {
+    overlays.hide('paused');
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    loadLevel(currentLevelIndex);
+  });
+
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && uiState.current === States.PLAYING) {
-      uiState.requestPauseUser();
-      audioCtx.suspend(); // §3.10
-    } else if (!document.hidden && uiState.current === States.PAUSED_USER) {
-      uiState.resumeFromUser();
-      audioCtx.resume();
-    }
+    if (document.hidden) pauseByUser();
   });
 
   // ---------- telemetry (§5.3 Plan D) ----------
-  const telemetry = buildTelemetry(hudRoot, document.getElementById('telemetry-pill'));
+  const telemetry = buildTelemetry(hudRoot, telemetryPill);
 
   // ---------- §6: one-shot quality-tier downgrade check, SCANNING/PREP only, frozen once PLAYING ----------
   let overBudgetSeconds = 0;
@@ -273,12 +317,12 @@ async function boot() {
     if (overBudgetSeconds > 3 && qualityTier !== 'LOW') {
       qualityTier = qualityTier === 'HIGH' ? 'MED' : 'LOW';
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, TIER_PIXEL_RATIO_CAP[qualityTier]));
+      renderer.shadowMap.enabled = qualityTier !== 'LOW';
       overBudgetSeconds = 0;
     }
   }
 
-  // §3.7: warm up shader compilation during SCANNING so the first wave doesn't stall.
-  renderer.compile(scene, camera);
+  let lastHudStatus = '';
 
   const loop = createLoop({
     onFixedStep(dt) {
@@ -303,27 +347,13 @@ async function boot() {
           synth.playSwapStart();
           if (navigator.vibrate) navigator.vibrate(30); // §8: "haptics on breach AND swap where supported"
         }
-        // §3.7 pooled FX: spark on every hit, beam-flash ring on a PULSE fire (CANNON/CRYO already
-        // have their own visible projectile/aura; PULSE's "shot" would otherwise be invisible since
-        // it's modeled as instant hitscan with no projectile mesh of its own).
         if (ev.type === 'hit' && ev.pos) pools.spawnSpark(ev.pos);
         if (ev.type === 'fire' && ev.kind === 'pulse' && ev.pos) pools.spawnBeamFlash(ev.pos);
       }
     },
     onRender(alpha, frameDt) {
-      // GENUINE BUG CAUGHT IN PHASE 5 REVIEW (not device-dependent — pure logic): loop.start()
-      // below runs unconditionally once boot() reaches it, so renderer.setAnimationLoop fires
-      // on the very next frame — which can be BEFORE the camera has ever found the target for
-      // the first time (sim/board/dock/pools/hologram are all still null until loadLevel() runs
-      // inside onTargetFound's firstFind branch). Without this guard, the very first rendered
-      // frame throws on `sim.snapshot()` and the whole app crashes silently behind the loading/
-      // scanning overlay — the user would see a frozen screen with no error visible to them.
-      // Found by tracing the actual call order, not by running it (no device here to run it on).
       if (!sim) {
         renderer.render(scene, camera);
-        // Telemetry and the tier check depend only on loop/video/closure state, never on `sim` —
-        // §5.3 explicitly wants the telemetry panel usable DURING scanning, so keep both running
-        // in this branch rather than skipping everything until a level exists.
         maybeDowngradeTier(frameDt * 1000, frameDt);
         telemetry.update({ loopTelemetry: loop.telemetry, video: mindarThree.video, filterParams, qualityTier });
         return;
@@ -337,17 +367,20 @@ async function boot() {
         timeSec: snap.time,
         phase: uiState.current,
       });
+      const nextStatus = S.hudStatus(LEVELS[currentLevelIndex].id, snap.hearts, snap.remainingEnemies, snap.totalEnemies);
+      if (nextStatus !== lastHudStatus) {
+        lastHudStatus = nextStatus;
+        hudStatusEl.textContent = nextStatus;
+      }
       dock.sync(snap.pads, snap.time);
-      updateCoreVisual(board.core, snap.hearts);
+      updateCoreVisual(board.core, snap.hearts, frameDt);
       for (const padId of Object.keys(board.pads)) {
         const padSnap = snap.pads.find((p) => p.id === Number(padId));
         if (padSnap) {
           const locked = snap.time < (padSnap.unlockAt || 0);
-          setPadVisualState(board.pads[padId], { type: padSnap.type, locked });
+          setPadVisualState(board.pads[padId], { type: padSnap.type, locked, reconfig: padSnap.reconfig > 0 });
         }
       }
-      if (uiState.current === States.VICTORY) overlays.show('victory');
-      if (uiState.current === States.GAMEOVER) overlays.show('gameover');
 
       renderer.render(scene, camera);
       maybeDowngradeTier(frameDt * 1000, frameDt);
@@ -358,7 +391,8 @@ async function boot() {
 
   overlays.layers.victory.querySelector('[data-action="next"]').addEventListener('click', () => {
     overlays.hide('victory');
-    loadLevel(Math.min(currentLevelIndex + 1, LEVELS.length - 1));
+    const nextIdx = currentLevelIndex + 1 >= LEVELS.length ? 0 : currentLevelIndex + 1;
+    loadLevel(nextIdx);
   });
   overlays.layers.gameover.querySelector('[data-action="retry"]').addEventListener('click', () => {
     overlays.hide('gameover');

@@ -10,9 +10,12 @@
  */
 import * as THREE from 'three';
 
+const runnerGeo = new THREE.ConeGeometry(0.014, 0.03, 6);
+runnerGeo.rotateX(Math.PI / 2); // point cone apex +Z (upright off the XY board plane)
+
 const ENEMY_GEOMETRIES = {
   drone:   new THREE.IcosahedronGeometry(0.018, 0),
-  runner:  new THREE.ConeGeometry(0.014, 0.03, 6),
+  runner:  runnerGeo,
   breaker: new THREE.BoxGeometry(0.03, 0.03, 0.03),
 };
 const ENEMY_MATERIALS = {
@@ -58,36 +61,71 @@ function makeProjectilePool(boardRoot) {
     boardRoot.add(mesh);
     pool.push({ mesh, inUse: false, projId: null });
   }
-  return pool;
+  return { pool, dispose: () => { geo.dispose(); mat.dispose(); } };
 }
 
 /** §3.7 spark pool (64): small bursts on a 'hit' event. */
 function makeSparkPool(boardRoot) {
   const geo = new THREE.SphereGeometry(0.004, 6, 6);
-  const mat = new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true });
+  const baseMat = new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true });
   const pool = [];
   for (let i = 0; i < SPARK_POOL_SIZE; i++) {
-    const mesh = new THREE.Mesh(geo, mat.clone()); // per-instance opacity fade needs its own material instance
+    const mesh = new THREE.Mesh(geo, baseMat.clone()); // per-instance opacity fade needs its own material instance
     mesh.visible = false;
     boardRoot.add(mesh);
     pool.push({ mesh, age: 0, active: false });
   }
-  return pool;
+  return { pool, dispose: () => { geo.dispose(); baseMat.dispose(); pool.forEach((s) => s.mesh.material.dispose()); } };
 }
 
 /** §3.7 beam flash pool (16): a brief bright flash at a PULSE pad on fire. */
 function makeBeamFlashPool(boardRoot) {
-  const geo = new THREE.RingGeometry(0.008, 0.013, 12);
-  const mat = new THREE.MeshBasicMaterial({ color: 0x9fe8ff, transparent: true, side: THREE.DoubleSide });
+  const geo = new THREE.RingGeometry(0.012, 0.022, 16);
+  const baseMat = new THREE.MeshBasicMaterial({ color: 0x9fe8ff, transparent: true, side: THREE.DoubleSide });
   const pool = [];
   for (let i = 0; i < BEAM_FLASH_POOL_SIZE; i++) {
-    const mesh = new THREE.Mesh(geo, mat.clone());
+    const mesh = new THREE.Mesh(geo, baseMat.clone());
     mesh.visible = false;
-    mesh.rotation.x = -Math.PI / 2; // lie flat on the board plane
+    // RingGeometry already lies in the XY board plane (z = 0); do not rotate onto X.
     boardRoot.add(mesh);
     pool.push({ mesh, age: 0, active: false });
   }
-  return pool;
+  return { pool, dispose: () => { geo.dispose(); baseMat.dispose(); pool.forEach((s) => s.mesh.material.dispose()); } };
+}
+
+/** §3.7 pre-allocated enemy HP bars (hidden when full HP; zero per-frame allocation). */
+const HP_BAR_WIDTH = 0.034;
+function makeHpBarPool(boardRoot) {
+  const bgGeo = new THREE.PlaneGeometry(HP_BAR_WIDTH, 0.004);
+  const fgGeo = new THREE.PlaneGeometry(HP_BAR_WIDTH, 0.003);
+  const bgMat = new THREE.MeshBasicMaterial({ color: 0x0b1118, transparent: true, opacity: 0.75, depthWrite: false, side: THREE.DoubleSide });
+  const fgMat = new THREE.MeshBasicMaterial({ color: 0x10b981, depthWrite: false, side: THREE.DoubleSide });
+  const pool = [];
+  for (let i = 0; i < ENEMY_POOL_SIZE; i++) {
+    const group = new THREE.Group();
+    const bg = new THREE.Mesh(bgGeo, bgMat);
+    const fg = new THREE.Mesh(fgGeo, fgMat.clone());
+    fg.position.z = 0.0005;
+    group.add(bg, fg);
+    group.visible = false;
+    boardRoot.add(group);
+    pool.push({ group, fg, inUse: false, enemyId: null });
+  }
+  return { pool, dispose: () => { bgGeo.dispose(); fgGeo.dispose(); bgMat.dispose(); fgMat.dispose(); pool.forEach((s) => s.fg.material.dispose()); } };
+}
+
+/** Pre-allocated cyan slow ring under enemies currently affected by CRYO. */
+function makeSlowRingPool(boardRoot) {
+  const geo = new THREE.RingGeometry(0.018, 0.024, 16);
+  const mat = new THREE.MeshBasicMaterial({ color: 0x60e8ff, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false });
+  const pool = [];
+  for (let i = 0; i < ENEMY_POOL_SIZE; i++) {
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.visible = false;
+    boardRoot.add(mesh);
+    pool.push({ mesh, inUse: false, enemyId: null });
+  }
+  return { pool, dispose: () => { geo.dispose(); mat.dispose(); } };
 }
 
 /** LOW-tier substitute for real shadow maps (§6, §1 cut-order: "cut shadow maps, use blob shadows"). */
@@ -102,15 +140,24 @@ function makeBlobShadowPool(boardRoot) {
     boardRoot.add(mesh);
     pool.push({ mesh, inUse: false, enemyId: null });
   }
-  return pool;
+  return { pool, dispose: () => { geo.dispose(); mat.dispose(); } };
 }
 
 export function createPools(boardRoot, tier = 'MED') {
   const enemyPool = makeEnemyMeshPool(boardRoot);
-  const projectilePool = makeProjectilePool(boardRoot);
-  const sparkPool = makeSparkPool(boardRoot);
-  const beamFlashPool = makeBeamFlashPool(boardRoot);
-  const blobShadowPool = tier === 'LOW' ? makeBlobShadowPool(boardRoot) : null;
+  const projectileHandle = makeProjectilePool(boardRoot);
+  const sparkHandle = makeSparkPool(boardRoot);
+  const beamFlashHandle = makeBeamFlashPool(boardRoot);
+  const hpBarHandle = makeHpBarPool(boardRoot);
+  const slowRingHandle = makeSlowRingPool(boardRoot);
+  const blobShadowHandle = tier === 'LOW' ? makeBlobShadowPool(boardRoot) : null;
+
+  const projectilePool = projectileHandle.pool;
+  const sparkPool = sparkHandle.pool;
+  const beamFlashPool = beamFlashHandle.pool;
+  const hpBarPool = hpBarHandle.pool;
+  const slowRingPool = slowRingHandle.pool;
+  const blobShadowPool = blobShadowHandle ? blobShadowHandle.pool : null;
 
   /** Sync pooled meshes to the sim's current snapshot. Called once per RENDER frame, not per fixed step. */
   function syncFromSnapshot(snapshot) {
@@ -123,6 +170,20 @@ export function createPools(boardRoot, tier = 'MED') {
         slot.inUse = false;
         slot.enemyId = null;
         slot.activeType = null;
+      }
+    }
+    for (const slot of hpBarPool) {
+      if (slot.inUse && !liveIds.has(slot.enemyId)) {
+        slot.group.visible = false;
+        slot.inUse = false;
+        slot.enemyId = null;
+      }
+    }
+    for (const slot of slowRingPool) {
+      if (slot.inUse && !liveIds.has(slot.enemyId)) {
+        slot.mesh.visible = false;
+        slot.inUse = false;
+        slot.enemyId = null;
       }
     }
     if (blobShadowPool) {
@@ -145,9 +206,33 @@ export function createPools(boardRoot, tier = 'MED') {
         slot.byType[enemy.type].visible = true;
       }
       const mesh = slot.byType[slot.activeType];
-      mesh.position.set(enemy.pos.x, enemy.pos.y, 0.012);
-      // simple "tinted when slowed" feedback, no allocation:
-      mesh.material.opacity = 1;
+      mesh.position.set(enemy.pos.x, enemy.pos.y, 0.022);
+
+      // HP bar (shown whenever damaged)
+      let hpSlot = hpBarPool.find((s) => s.inUse && s.enemyId === enemy.id);
+      if (!hpSlot) {
+        hpSlot = hpBarPool.find((s) => !s.inUse);
+        if (hpSlot) { hpSlot.inUse = true; hpSlot.enemyId = enemy.id; }
+      }
+      if (hpSlot) {
+        const ratio = Math.max(0, Math.min(1, enemy.hp / enemy.maxHp));
+        hpSlot.group.visible = ratio < 0.999;
+        hpSlot.group.position.set(enemy.pos.x, enemy.pos.y + 0.022, 0.048);
+        hpSlot.fg.scale.x = Math.max(0.01, ratio);
+        hpSlot.fg.position.x = -HP_BAR_WIDTH * (1 - ratio) * 0.5;
+        hpSlot.fg.material.color.setHex(ratio > 0.5 ? 0x10b981 : (ratio > 0.25 ? 0xf59e0b : 0xef4444));
+      }
+
+      // CRYO slow ring feedback
+      let slowSlot = slowRingPool.find((s) => s.inUse && s.enemyId === enemy.id);
+      if (!slowSlot) {
+        slowSlot = slowRingPool.find((s) => !s.inUse);
+        if (slowSlot) { slowSlot.inUse = true; slowSlot.enemyId = enemy.id; }
+      }
+      if (slowSlot) {
+        slowSlot.mesh.visible = snapshot.time < enemy.slowUntil;
+        slowSlot.mesh.position.set(enemy.pos.x, enemy.pos.y, 0.006);
+      }
 
       if (blobShadowPool) {
         let blob = blobShadowPool.find((s) => s.inUse && s.enemyId === enemy.id);
@@ -155,7 +240,7 @@ export function createPools(boardRoot, tier = 'MED') {
           blob = blobShadowPool.find((s) => !s.inUse);
           if (blob) { blob.inUse = true; blob.enemyId = enemy.id; blob.mesh.visible = true; }
         }
-        if (blob) blob.mesh.position.set(enemy.pos.x, enemy.pos.y, 0.001); // just above the board surface
+        if (blob) blob.mesh.position.set(enemy.pos.x, enemy.pos.y, 0.002); // just above the board surface
       }
     }
 
@@ -228,5 +313,14 @@ export function createPools(boardRoot, tier = 'MED') {
     }
   }
 
-  return { enemyPool, projectilePool, sparkPool, beamFlashPool, blobShadowPool, syncFromSnapshot, spawnSpark, spawnBeamFlash, tickFX };
+  function dispose() {
+    projectileHandle.dispose();
+    sparkHandle.dispose();
+    beamFlashHandle.dispose();
+    hpBarHandle.dispose();
+    slowRingHandle.dispose();
+    if (blobShadowHandle) blobShadowHandle.dispose();
+  }
+
+  return { enemyPool, projectilePool, sparkPool, beamFlashPool, hpBarPool, slowRingPool, blobShadowPool, syncFromSnapshot, spawnSpark, spawnBeamFlash, tickFX, dispose };
 }

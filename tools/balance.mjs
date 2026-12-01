@@ -93,8 +93,9 @@ for (const level of LEVELS) {
     const ok = !anyReach3;
     console.log(`  acceptance [no static loadout reaches 3 hearts]: ${ok ? 'PASS' : 'FAIL'}${ok ? '' : ' (a static loadout reached 3 hearts)'}`);
     levelOk = levelOk && ok;
-
-    const tol = level.accept.minSwapToleranceSec ?? 0;
+  }
+  if (level.reference?.length) {
+    const tol = level.accept?.minSwapToleranceSec ?? 0;
     const offsets = tol > 0 ? [-tol, 0, tol] : [0];
     const refResults = offsets.map((off) => [off, runReference(level, off)]);
     const refOk = refResults.every(([, h]) => h === 3);
@@ -102,7 +103,7 @@ for (const level of LEVELS) {
     levelOk = levelOk && refOk;
   }
   if (level.accept === null) {
-    console.log('  (tutorial level, no acceptance gate)');
+    console.log('  (no strict static-failure gate; reference solution verified above)');
   }
 
   if (!levelOk) anyFailed = true;

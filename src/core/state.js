@@ -37,8 +37,8 @@ const ALLOWED_TRANSITIONS = {
   TITLE: ['PREP'],
   PREP: ['PLAYING'],
   PLAYING: ['PAUSED_LOST', 'PAUSED_USER', 'VICTORY', 'GAMEOVER'],
-  PAUSED_LOST: ['PLAYING'], // only resumes to PLAYING (via the 3-2-1 countdown in main.js)
-  PAUSED_USER: ['PLAYING'],
+  PAUSED_LOST: ['PLAYING', 'PREP'],
+  PAUSED_USER: ['PLAYING', 'PREP'],
   VICTORY: ['TITLE', 'PREP'], // "next level" or replay flows back through TITLE/PREP
   GAMEOVER: ['TITLE', 'PREP'],
 };

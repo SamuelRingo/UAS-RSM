@@ -46,7 +46,13 @@ export function buildLighting(boardRoot, tier = 'MED') {
     shadowCam.near = 0.05; shadowCam.far = 2;
   }
 
-  return { hemi, key };
+  return {
+    hemi,
+    key,
+    dispose() {
+      if (key.shadow?.map) key.shadow.map.dispose();
+    },
+  };
 }
 
 /**
@@ -62,5 +68,11 @@ export function buildShadowCatcher(boardRoot, tier = 'MED') {
   mesh.renderOrder = -1; // §3.6: explicit renderOrder so HUD-adjacent planes composite correctly
   mesh.visible = tier !== 'LOW';
   boardRoot.add(mesh);
-  return mesh;
+  return {
+    mesh,
+    dispose() {
+      geo.dispose();
+      mat.dispose();
+    },
+  };
 }

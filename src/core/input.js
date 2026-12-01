@@ -31,6 +31,15 @@ export function attachPadTapInput({ renderer, camera, padHitMeshes, onPadTap }) 
     ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
   }
 
+  function isVisibleInScene(obj) {
+    let cur = obj;
+    while (cur) {
+      if (!cur.visible) return false;
+      cur = cur.parent;
+    }
+    return true;
+  }
+
   function onPointerDown(ev) {
     downX = ev.clientX; downY = ev.clientY; moved = false;
   }
@@ -39,10 +48,13 @@ export function attachPadTapInput({ renderer, camera, padHitMeshes, onPadTap }) 
   }
   function onPointerUp(ev) {
     if (moved) return; // this was a pan/drag, not a tap — ignore (§3.8)
+    if (!padHitMeshes.length) return;
     toNDC(ev.clientX, ev.clientY);
+    // Ensure anchor matrixWorld is current before raycasting against hit cylinders.
+    padHitMeshes[0].parent?.parent?.updateMatrixWorld(true);
     raycaster.setFromCamera(ndc, camera);
     const hits = raycaster.intersectObjects(padHitMeshes, false);
-    if (hits.length > 0) {
+    if (hits.length > 0 && isVisibleInScene(hits[0].object)) {
       const padId = hits[0].object.userData.padId;
       onPadTap(padId);
     }

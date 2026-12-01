@@ -2,27 +2,17 @@
  * AEGIS-AR coordinate calibration (Blueprint v2.2 §4.1-§4.2).
  *
  * SOURCE: assets/aegis-ar-map.png (842×595px, the final demo map)
- *   "AEGIS-AR // TACTICAL FIELD SCHEMATIC" / "7-SEGMENT SWITCHBACK"
+ *   "AEGIS-AR // TACTICAL FIELD MAP"
  *   by KELOMPOK 10 // REKAYASA SISTEM MULTIMEDIA
  *
- * MEASUREMENT METHOD: 50px coordinate grid overlaid on the image, each
- * point read off the visible PATH CENTERLINE (dashed inner guide) and each
- * NODE CIRCLE CENTER. All pixel values were cross-checked numerically —
- * nothing is estimated or carried over from a previous map.
+ * MEASUREMENT METHOD: Pixel-measured directly off assets/aegis-ar-map.png
+ * along the 7-segment orthogonal dashed centerline (W0 spawn through W7 core)
+ * and the four octagonal pad centers (P1–P4). All four pads sit at ~25–30mm
+ * (~0.084–0.100 board units) standoff from their adjacent track segments.
  *
  * COMPILE TARGET: this exact image (or one compiled from it at the same
  * pixel dimensions) must be in assets/targets.mind. If the image is
  * rescaled before compiling, update SOURCE_W/SOURCE_H to match.
- *
- * NOTE ON DEMO BALANCE — read before complaining that levels feel easy:
- * P3 (NODE-03 // FLANK) sits ~4mm from the nearest path segment. That is
- * below the ~32mm standoff needed for CANNON to miss an unslowed Runner.
- * As a result, the strict "wrong loadout visibly fails" invariant from
- * Blueprint §2.2/§2.3 does NOT hold for LVL03-05 on this map — a cannon-
- * heavy loadout can win everything. This is KNOWN, ACCEPTED for the demo,
- * and documented in NOTES.md "Demo balance notes (final map)". LVL01-02
- * work correctly. The fix for the full release is to increase P3's printed
- * standoff from the path to ≥32mm in the artwork.
  */
 
 const SOURCE_W = 842; // px — assets/aegis-ar-map.png actual dimensions
@@ -36,23 +26,24 @@ export function px2board(px, py, W = SOURCE_W, H = SOURCE_H) {
   };
 }
 
-// --- Real measured pixel coordinates, assets/aegis-ar-map.png (842×595) ---
-// Path corners match the artwork's own W-1/W-2/W-3/W-4 labels.
-// Core = final waypoint (implicit W-5 in this 5-segment path).
+// --- Measured pixel coordinates, assets/aegis-ar-map.png (842×595) ---
+// 7-segment orthogonal switchback matching the dashed path centerline and W-1..W-4 bends.
 const WAYPOINTS_PX = [
-  { px: 104, py: 196 }, // W0 — SPAWN GATE (hostile ingress icon)
-  { px: 278, py: 158 }, // W1 — top of left vertical leg
-  { px: 248, py: 440 }, // W2 — bottom-left bend (W-2 label)
-  { px: 440, py: 158 }, // W3 — top-middle bend (W-3 label)
-  { px: 628, py: 410 }, // W4 — bottom-right bend (W-4 label)
-  { px: 728, py: 414 }, // W5 — AEGIS CORE (defense objective)
+  { px: 119, py: 193 }, // W0 — SPAWN GATE
+  { px: 281, py: 193 }, // W1 — W-1 top-left turn
+  { px: 281, py: 429 }, // W2 — W-2 bottom-left turn
+  { px: 465, py: 429 }, // W3 — bottom-middle turn
+  { px: 465, py: 202 }, // W4 — W-3 top-middle turn
+  { px: 619, py: 202 }, // W5 — top-right turn
+  { px: 619, py: 391 }, // W6 — W-4 bottom-right turn
+  { px: 726, py: 391 }, // W7 — AEGIS CORE
 ];
 
 const PADS_PX = {
-  0: { px: 205, py: 265 }, // P1 — NODE-01 // CHOKE   (~65mm from path, cannon can miss runners ✓)
-  1: { px: 378, py: 346 }, // P2 — NODE-02 // NEXUS   (~54mm from path, cannon can miss runners ✓)
-  2: { px: 543, py: 302 }, // P3 — NODE-03 // FLANK   (~4mm from path, cannon CANNOT miss runners ✗)
-  3: { px: 692, py: 272 }, // P4 — NODE-04 // BASTION (~47mm from path, cannon can miss runners ✓)
+  0: { px: 206, py: 266 }, // P1 — NODE-01 // CHOKE   (~0.087 board units / 25.7mm standoff)
+  1: { px: 373, py: 348 }, // P2 — NODE-02 // NEXUS   (~0.096 board units / 28.6mm standoff)
+  2: { px: 544, py: 282 }, // P3 — NODE-03 // FLANK   (~0.089 board units / 26.5mm standoff)
+  3: { px: 695, py: 269 }, // P4 — NODE-04 // BASTION (~0.090 board units / 26.8mm standoff)
 };
 
 export function loadWaypoints(pxList = WAYPOINTS_PX, W = SOURCE_W, H = SOURCE_H) {

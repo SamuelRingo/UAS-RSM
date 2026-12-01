@@ -28,10 +28,11 @@ function markOnboardingSeen() {
  * @param onDismiss    called once the player has tapped P1 (or manually dismissed)
  */
 export function maybeShowOnboarding(root, dockPadEls, onDismiss) {
-  if (hasSeenOnboarding()) { onDismiss(); return; }
+  if (hasSeenOnboarding()) { onDismiss(); return null; }
 
-  const p1El = dockPadEls[0]?.el;
-  if (!p1El) { onDismiss(); return; } // defensive: level has no P1 for some reason, skip rather than point at nothing
+  const p1 = dockPadEls[0];
+  const p1El = p1?.el;
+  if (!p1El) { onDismiss(); return null; } // defensive: level has no P1 for some reason, skip rather than point at nothing
 
   const layer = document.createElement('div');
   layer.className = 'onboarding-layer';
@@ -44,40 +45,62 @@ export function maybeShowOnboarding(root, dockPadEls, onDismiss) {
       <div class="onboarding-arrow"></div>
       <p>${S.onboardingArrowToPulse}</p>
     </div>
-    <button class="overlay__btn onboarding-skip">${S.onboardingDismiss}</button>
+    <button type="button" class="overlay__btn onboarding-skip">${S.onboardingDismiss}</button>
   `;
   root.appendChild(layer);
 
-  function positionCalloutAbove(calloutEl, targetEl) {
-    const r = targetEl.getBoundingClientRect();
-    calloutEl.style.left = `${r.left + r.width / 2}px`;
-    calloutEl.style.top = `${r.top - 70}px`;
-  }
-
+  let activeTarget = p1El;
   const p1Callout = layer.querySelector('[data-step="p1"]');
   const pulseCallout = layer.querySelector('[data-step="pulse"]');
-  positionCalloutAbove(p1Callout, p1El);
+  let activeCallout = p1Callout;
+
+  function positionCalloutAbove(calloutEl, targetEl) {
+    const r = targetEl.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) return;
+    const cx = Math.max(115, Math.min(window.innerWidth - 115, r.left + r.width / 2));
+    calloutEl.style.left = `${cx}px`;
+    calloutEl.style.top = `${Math.max(60, r.top - 14)}px`;
+  }
+
+  function reposition() {
+    positionCalloutAbove(activeCallout, activeTarget);
+  }
+  reposition();
+
+  let cleanedUp = false;
+  function cleanup() {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    window.removeEventListener('resize', reposition);
+    p1El.removeEventListener('click', p1ClickHandler);
+    for (const btn of typeButtons) btn.removeEventListener('click', typeClickHandler);
+    layer.remove();
+  }
 
   function finish() {
     markOnboardingSeen();
-    layer.remove();
+    cleanup();
     onDismiss();
   }
 
   layer.querySelector('.onboarding-skip').addEventListener('click', finish);
+  window.addEventListener('resize', reposition);
 
-  // Advance the tutorial itself as the player actually performs the steps —
-  // it watches, it doesn't gate: a player who already knows the game can
-  // just hit "GOT IT" immediately via the skip button above.
-  const p1ClickHandler = () => {
+  const typeButtons = Array.from((p1.picker || p1El).querySelectorAll('.dock-type-btn'));
+  function typeClickHandler() { finish(); }
+
+  // Advance the tutorial as the player taps P1, and finish once any turret is chosen (or GOT IT).
+  function p1ClickHandler() {
     p1Callout.hidden = true;
     pulseCallout.hidden = false;
-    const pulseBtn = p1El.querySelector('.dock-type-btn--pulse');
-    if (pulseBtn) positionCalloutAbove(pulseCallout, pulseBtn);
+    activeCallout = pulseCallout;
+    const pulseBtn = (p1.picker || p1El).querySelector('.dock-type-btn--pulse');
+    activeTarget = pulseBtn || p1El;
+    requestAnimationFrame(reposition);
     p1El.removeEventListener('click', p1ClickHandler);
-    const pulseClickHandler = () => { finish(); };
-    // one-shot: the picker closes after any type selection (dock.js), so this fires once.
-    p1El.querySelector('.dock-type-btn--pulse')?.addEventListener('click', pulseClickHandler, { once: true });
-  };
+    for (const btn of typeButtons) btn.addEventListener('click', typeClickHandler, { once: true });
+  }
   p1El.addEventListener('click', p1ClickHandler);
+
+  return { dispose: cleanup };
 }
