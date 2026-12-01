@@ -1,10 +1,13 @@
 /**
  * AEGIS-AR bootstrap — Native Android WebXR Edition (immersive-ar + hit-test + anchors).
  *
- * Keeps simulation.js, calibration.js, levels.js, tuning.js, pools.js, hologram.js,
- * dock.js, and synth.js 100% intact by scaling the normalized 1.0-wide boardRoot
- * to physical A4 landscape width (0.297 m x 0.210 m) and rotating it flat onto
- * the real-world desk plane detected via WebXR hit-test.
+ * Fixes included:
+ *  1. Forces classic XRWebGLLayer in Three.js r151.3 (prevents Android Chrome's
+ *     XRProjectionLayer opaque-black compositing bug in immersive-ar).
+ *  2. Sets xrCompatible: true, antialias: false, and transparent html root on XR start.
+ *  3. Hides the 2D CSS scanning silhouette as soon as the 3D A4 hit-test reticle locks.
+ *  4. Wraps #hud-top-right on narrow portrait Android screens so pills never collide.
+ *  5. Passes safe WebXR metadata to telemetry.update() so triple-tap stats never throw.
  */
 import * as THREE from 'three';
 
@@ -80,7 +83,7 @@ function buildA4AlignmentReticle() {
   const borderMat = new THREE.LineBasicMaterial({ color: 0x38bdf8 });
   group.add(new THREE.LineLoop(borderGeo, borderMat));
 
-  // Bold corner brackets + top-edge orientation bar (matches AEGIS-AR header edge)
+  // Bold corner brackets + center crosshair
   const bLen = 0.032;
   const bracketVerts = [
     // NW
@@ -159,11 +162,21 @@ async function boot() {
 
   overlays.setLoadingProgress(85);
 
+  // Ensure root document never paints opaque black behind WebXR DOM overlay
+  document.documentElement.style.background = 'transparent';
+  document.body.style.background = 'transparent';
+
   const container = document.getElementById('ar-container');
-  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  const renderer = new THREE.WebGLRenderer({
+    alpha: true,
+    antialias: false,
+    xrCompatible: true,
+    powerPreference: 'high-performance',
+  });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, TIER_PIXEL_RATIO_CAP[qualityTier]));
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.setClearColor(0x000000, 0);
+  renderer.setClearAlpha(0);
   renderer.shadowMap.enabled = qualityTier !== 'LOW';
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.NoToneMapping;
@@ -171,11 +184,31 @@ async function boot() {
   renderer.xr.setReferenceSpaceType('local');
   container.appendChild(renderer.domElement);
 
-  await renderer.xr.setSession(session);
+  // Force Three.js r151.3 to use classic XRWebGLLayer instead of XRProjectionLayer
+  // (avoids the Android Chrome opaque-black compositing bug in immersive-ar).
+  const XRBindingProto = window.XRWebGLBinding?.prototype;
+  const origCreateProjectionLayer = XRBindingProto?.createProjectionLayer;
+  if (XRBindingProto && origCreateProjectionLayer) {
+    delete XRBindingProto.createProjectionLayer;
+  }
+  try {
+    await renderer.xr.setSession(session);
+  } finally {
+    if (XRBindingProto && origCreateProjectionLayer) {
+      XRBindingProto.createProjectionLayer = origCreateProjectionLayer;
+    }
+  }
   overlays.setLoadingProgress(100);
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.01, 20);
+
+  window.addEventListener('resize', () => {
+    if (renderer.xr.isPresenting) return;
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
 
   renderer.domElement.addEventListener('webglcontextlost', (ev) => {
     ev.preventDefault();
@@ -203,9 +236,17 @@ async function boot() {
   scene.add(reticle.group);
 
   const telemetryPill = document.getElementById('telemetry-pill');
+  const hudTopRight = document.getElementById('hud-top-right');
   const hudStatusEl = document.getElementById('hud-status');
   const pauseBtn = document.getElementById('pause-button');
   const realignBtn = document.getElementById('realign-button');
+
+  // Prevent top-right pills from overlapping #telemetry-pill on 360px portrait Android screens
+  if (hudTopRight) {
+    hudTopRight.style.flexWrap = 'wrap';
+    hudTopRight.style.justifyContent = 'flex-end';
+    hudTopRight.style.maxWidth = '56%';
+  }
 
   overlays.hide('loading');
   overlays.show('scanning');
@@ -241,7 +282,9 @@ async function boot() {
     realignBtn.hidden = active || firstPlacement;
     if (active) {
       telemetryPill.textContent = 'ARCORE // ALIGN A4';
+      if (!hasValidHit) overlays.show('scanning');
     } else {
+      overlays.hide('scanning');
       telemetryPill.textContent = 'ARCORE // LOCKED';
     }
   }
@@ -249,357 +292,10 @@ async function boot() {
   async function lockBoardToSurface() {
     if (!isAligning || !hasValidHit) return;
 
-    // Release any prior hardware anchor if re-aligning
     if (xrWorldAnchor) {
       try { xrWorldAnchor.delete(); } catch (_) {}
       xrWorldAnchor = null;
     }
 
     xrAnchorGroup.position.copy(reticle.group.position);
-    xrAnchorGroup.quaternion.copy(reticle.group.quaternion);
-    xrAnchorGroup.visible = true;
-
-    // Upgrade to a hardware ARCore XRAnchor when supported by Chrome
-    if (lastHitResult && typeof lastHitResult.createAnchor === 'function') {
-      try {
-        xrWorldAnchor = await lastHitResult.createAnchor();
-      } catch (err) {
-        console.warn('[AEGIS-AR] Optional XRAnchor creation skipped:', err);
-      }
-    }
-
-    setAlignmentMode(false);
-    overlays.hide('scanning');
-
-    if (firstPlacement) {
-      firstPlacement = false;
-      realignBtn.hidden = false;
-      uiState.onTargetFoundFirstTime(); // -> TITLE
-      loadLevel(0);
-    } else if (uiState.current === States.PAUSED_USER) {
-      resumeByUser();
-    }
-  }
-
-  placeBtn.addEventListener('click', lockBoardToSurface);
-  session.addEventListener('select', () => {
-    if (isAligning && hasValidHit) lockBoardToSurface();
-  });
-
-  realignBtn.addEventListener('click', () => {
-    if (uiState.current === States.PLAYING) {
-      pauseByUser();
-    }
-    setAlignmentMode(true);
-  });
-
-  session.addEventListener('end', () => {
-    try { hitTestSource.cancel(); } catch (_) {}
-    window.location.reload();
-  });
-
-  // ---------- level state ----------
-  let sim = null;
-  let path = null;
-  let padPositions = null;
-  let board = null;
-  let pools = null;
-  let lighting = null;
-  let shadowCatcher = null;
-  let dock = null;
-  let hologram = null;
-  let padInput = null;
-  let onboarding = null;
-  let currentLevelIndex = 0;
-
-  function disposeBoard() {
-    overlays.cancelRelockCountdown();
-    if (onboarding) { onboarding.dispose(); onboarding = null; }
-    if (dock) { dock.destroy(); dock = null; }
-    if (padInput) { padInput.detach(); padInput = null; }
-    if (!board) return;
-    disposeEnvironment(scene);
-    if (hologram) { hologram.dispose(); hologram = null; }
-    if (pools) { pools.dispose(); pools = null; }
-    if (lighting) { lighting.dispose(); lighting = null; }
-    if (shadowCatcher) { shadowCatcher.dispose(); shadowCatcher = null; }
-    board.dispose();
-    board = null;
-    boardRoot.clear();
-  }
-
-  function loadLevel(levelIndex) {
-    disposeBoard();
-    const level = LEVELS[levelIndex];
-    currentLevelIndex = levelIndex;
-
-    path = buildPath(loadWaypoints());
-    padPositions = loadPads();
-    sim = createSim(level, path, padPositions, TURRETS, ENEMIES);
-
-    lighting = buildLighting(boardRoot, qualityTier);
-    shadowCatcher = buildShadowCatcher(boardRoot, qualityTier);
-    buildEnvironment(renderer, scene, qualityTier);
-    board = buildBoard(boardRoot, path.waypoints, padPositions, level.pads);
-    pools = createPools(boardRoot, qualityTier);
-    hologram = buildHologram(boardRoot);
-
-    renderer.compile(scene, camera);
-
-    dock = buildDock(document.getElementById('dock'), {
-      padIds: level.pads,
-      onSelectType: (padId, type) => sim.input({ t: 'swap', pad: padId, type }),
-    });
-    padInput = attachPadTapInput({
-      renderer,
-      camera,
-      padHitMeshes: board.padHitMeshes,
-      isEnabled: () => !isAligning && xrAnchorGroup.visible,
-      onPadTap: (padId) => dock.padEls[padId]?.el.click(),
-    });
-
-    uiState.startPrep();
-    if (levelIndex === 0) {
-      onboarding = maybeShowOnboarding(hudRoot, dock.padEls, showPrepStartButton);
-    } else {
-      showPrepStartButton();
-    }
-  }
-
-  function showPrepStartButton() {
-    document.getElementById('prep-start-btn')?.remove();
-    const btn = document.createElement('button');
-    btn.id = 'prep-start-btn';
-    btn.type = 'button';
-    btn.textContent = S.startWave;
-    btn.className = 'overlay__btn';
-    btn.style.position = 'absolute';
-    btn.style.bottom = 'calc(144px + env(safe-area-inset-bottom))';
-    btn.style.left = '50%';
-    btn.style.transform = 'translateX(-50%)';
-    btn.style.pointerEvents = 'auto';
-    btn.addEventListener('click', () => {
-      sim.input({ t: 'start' });
-      uiState.startWave();
-      btn.remove();
-    }, { once: true });
-    hudRoot.appendChild(btn);
-  }
-
-  function onStateChange(next) {
-    hudRoot.classList.toggle('quality-high', qualityTier === 'HIGH');
-    hudStatusEl.hidden = next === States.BOOT || next === States.SCANNING;
-    pauseBtn.hidden = next !== States.PLAYING;
-    if (next !== States.PAUSED_LOST) overlays.hide('relock');
-    if (next !== States.PAUSED_USER) overlays.hide('paused');
-    if (next === States.PAUSED_LOST) overlays.show('relock');
-    if (next === States.PAUSED_USER) overlays.show('paused');
-    if (next === States.VICTORY) {
-      dock?.closePickers();
-      overlays.setVictoryMode({ isFinal: currentLevelIndex === LEVELS.length - 1 });
-      overlays.show('victory');
-    }
-    if (next === States.GAMEOVER) {
-      dock?.closePickers();
-      overlays.show('gameover');
-    }
-  }
-
-  function pauseByUser() {
-    if (uiState.current !== States.PLAYING) return;
-    uiState.requestPauseUser();
-    if (audioCtx.state === 'running') audioCtx.suspend();
-  }
-  function resumeByUser() {
-    if (uiState.current !== States.PAUSED_USER) return;
-    uiState.resumeFromUser();
-    if (audioCtx.state === 'suspended') audioCtx.resume();
-  }
-
-  pauseBtn.addEventListener('click', pauseByUser);
-  overlays.layers.paused.querySelector('[data-action="resume"]').addEventListener('click', resumeByUser);
-  overlays.layers.paused.querySelector('[data-action="restart"]').addEventListener('click', () => {
-    overlays.hide('paused');
-    if (audioCtx.state === 'suspended') audioCtx.resume();
-    loadLevel(currentLevelIndex);
-  });
-
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) pauseByUser();
-  });
-
-  const telemetry = buildTelemetry(hudRoot, telemetryPill);
-
-  let overBudgetSeconds = 0;
-  function maybeDowngradeTier(frameMs, dt) {
-    if (uiState.current === States.PLAYING) return;
-    if (frameMs > 33) { overBudgetSeconds += dt; } else { overBudgetSeconds = 0; }
-    if (overBudgetSeconds > 3 && qualityTier !== 'LOW') {
-      qualityTier = qualityTier === 'HIGH' ? 'MED' : 'LOW';
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, TIER_PIXEL_RATIO_CAP[qualityTier]));
-      renderer.shadowMap.enabled = qualityTier !== 'LOW';
-      overBudgetSeconds = 0;
-    }
-  }
-
-  // Helper vectors for orienting the A4 landscape reticle cleanly toward the player
-  const hitPos = new THREE.Vector3();
-  const camWorldPos = new THREE.Vector3();
-  const flatForward = new THREE.Vector3();
-  const upVec = new THREE.Vector3(0, 1, 0);
-  const rotMat = new THREE.Matrix4();
-
-  function updateWebXRTracking(xrFrame, elapsedSec) {
-    if (!xrFrame) return;
-
-    // 1. Update locked ARCore world anchor pose if active
-    if (!isAligning && xrWorldAnchor) {
-      const anchorPose = xrFrame.getPose(xrWorldAnchor.anchorSpace, localRefSpace);
-      if (anchorPose) {
-        xrAnchorGroup.position.set(
-          anchorPose.transform.position.x,
-          anchorPose.transform.position.y,
-          anchorPose.transform.position.z
-        );
-        xrAnchorGroup.quaternion.set(
-          anchorPose.transform.orientation.x,
-          anchorPose.transform.orientation.y,
-          anchorPose.transform.orientation.z,
-          anchorPose.transform.orientation.w
-        );
-      }
-      return;
-    }
-
-    // 2. While aligning, project the 29.7 x 21.0 cm A4 reticle onto the detected tabletop
-    if (isAligning) {
-      const hitResults = xrFrame.getHitTestResults(hitTestSource);
-      if (hitResults.length > 0) {
-        const hit = hitResults[0];
-        const pose = hit.getPose(localRefSpace);
-        if (pose) {
-          hasValidHit = true;
-          lastHitResult = hit;
-          reticle.group.visible = true;
-
-          hitPos.set(
-            pose.transform.position.x,
-            pose.transform.position.y,
-            pose.transform.position.z
-          );
-          reticle.group.position.copy(hitPos);
-
-          // Keep reticle level with the table (+Y up) and align its 29.7 cm width horizontally in front of the user
-          const xrCam = renderer.xr.getCamera();
-          camWorldPos.setFromMatrixPosition(xrCam.matrixWorld);
-          flatForward.subVectors(hitPos, camWorldPos).setY(0);
-          if (flatForward.lengthSq() > 1e-5) {
-            flatForward.normalize();
-            const rightVec = new THREE.Vector3().crossVectors(flatForward, upVec).normalize();
-            const backVec = new THREE.Vector3().crossVectors(rightVec, upVec).normalize();
-            rotMat.makeBasis(rightVec, upVec, backVec);
-            reticle.group.quaternion.setFromRotationMatrix(rotMat);
-          }
-
-          reticle.fillMat.opacity = 0.06 + 0.04 * Math.sin(elapsedSec * 4);
-          placeBtn.disabled = false;
-          placeBtn.style.opacity = '1';
-          placeBtn.textContent = 'LOCK BOARD TO A4';
-          telemetryPill.textContent = 'SURFACE FOUND // TAP LOCK';
-          return;
-        }
-      }
-
-      hasValidHit = false;
-      lastHitResult = null;
-      reticle.group.visible = false;
-      placeBtn.disabled = true;
-      placeBtn.style.opacity = '0.6';
-      placeBtn.textContent = 'SCANNING SURFACE...';
-      telemetryPill.textContent = 'ARCORE // SCANNING';
-    }
-  }
-
-  let lastHudStatus = '';
-  let elapsedSec = 0;
-
-  const loop = createLoop({
-    onFixedStep(dt) {
-      if (uiState.current !== States.PLAYING) return;
-      sim.step(dt);
-      const events = sim.drainEvents();
-      for (const ev of events) {
-        if (ev.type === 'victory') {
-          const snap = sim.snapshot();
-          const best = recordVictory(LEVELS[currentLevelIndex].id, snap.hearts, snap.time);
-          overlays.setVictoryBestRun(best ? S.bestRunLabel(best.hearts, best.timeSec) : null);
-          synth.playVictory();
-          uiState.victory();
-        }
-        if (ev.type === 'defeat') { synth.playDefeat(); uiState.defeat(); }
-        if (ev.type === 'breach' && navigator.vibrate) navigator.vibrate(80);
-        if (ev.type === 'breach') synth.playBreach();
-        if (ev.type === 'fire') synth.playFire(ev.kind);
-        if (ev.type === 'hit') synth.playHit();
-        if (ev.type === 'kill') synth.playKill();
-        if (ev.type === 'swapStart') {
-          synth.playSwapStart();
-          if (navigator.vibrate) navigator.vibrate(30);
-        }
-        if (ev.type === 'hit' && ev.pos) pools.spawnSpark(ev.pos);
-        if (ev.type === 'fire' && ev.kind === 'pulse' && ev.pos) pools.spawnBeamFlash(ev.pos);
-      }
-    },
-    onRender(alpha, frameDt) {
-      elapsedSec += frameDt;
-      const xrFrame = renderer.xr.getFrame();
-      updateWebXRTracking(xrFrame, elapsedSec);
-
-      if (!sim) {
-        renderer.render(scene, camera);
-        maybeDowngradeTier(frameDt * 1000, frameDt);
-        telemetry.update({ loopTelemetry: loop.telemetry, qualityTier });
-        return;
-      }
-
-      const snap = sim.snapshot();
-      pools.syncFromSnapshot(snap);
-      pools.tickFX(frameDt);
-      hologram.update({
-        levelTitle: LEVELS[currentLevelIndex].title,
-        hearts: snap.hearts,
-        timeSec: snap.time,
-        phase: uiState.current,
-      });
-      const nextStatus = S.hudStatus(LEVELS[currentLevelIndex].id, snap.hearts, snap.remainingEnemies, snap.totalEnemies);
-      if (nextStatus !== lastHudStatus) {
-        lastHudStatus = nextStatus;
-        hudStatusEl.textContent = nextStatus;
-      }
-      dock.sync(snap.pads, snap.time);
-      updateCoreVisual(board.core, snap.hearts, frameDt);
-      for (const padId of Object.keys(board.pads)) {
-        const padSnap = snap.pads.find((p) => p.id === Number(padId));
-        if (padSnap) {
-          const locked = snap.time < (padSnap.unlockAt || 0);
-          setPadVisualState(board.pads[padId], { type: padSnap.type, locked, reconfig: padSnap.reconfig > 0 });
-        }
-      }
-
-      renderer.render(scene, camera);
-      maybeDowngradeTier(frameDt * 1000, frameDt);
-      telemetry.update({ loopTelemetry: loop.telemetry, qualityTier });
-    },
-  });
-  loop.start(renderer);
-
-  overlays.layers.victory.querySelector('[data-action="next"]').addEventListener('click', () => {
-    overlays.hide('victory');
-    const nextIdx = currentLevelIndex + 1 >= LEVELS.length ? 0 : currentLevelIndex + 1;
-    loadLevel(nextIdx);
-  });
-  overlays.layers.gameover.querySelector('[data-action="retry"]').addEventListener('click', () => {
-    overlays.hide('gameover');
-    loadLevel(currentLevelIndex);
-  });
-}
+    xrAnchorGroup.quaternion.copy(reticle.group.quaternion
