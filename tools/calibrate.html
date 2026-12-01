@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>AEGIS-AR — Calibration Tool</title>
+<style>
+  /*
+   * Blueprint v2.2 §3.2/§4.2: "tools/calibrate.html — load the artwork,
+   * click centers, export JSON." Self-contained, no dependencies, no build
+   * step — matches the project's own §3.1 "vendor everything, no CDN"
+   * philosophy even though this tool never ships with the game itself.
+   */
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #0b1118; color: #e8f1fa; display: flex; height: 100vh; overflow: hidden;
+  }
+  #canvas-pane { flex: 1; position: relative; overflow: auto; background: #05080c; }
+  #canvas-wrap { position: relative; display: inline-block; }
+  canvas { display: block; cursor: crosshair; }
+  #sidebar {
+    width: 340px; flex-shrink: 0; background: #10161f; border-left: 1px solid #1f2a38;
+    padding: 16px; overflow-y: auto;
+  }
+  h1 { font-size: 16px; margin: 0 0 4px; }
+  .sub { font-size: 12px; opacity: 0.7; margin: 0 0 16px; }
+  .section { margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px solid #1f2a38; }
+  .section h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; opacity: 0.7; margin: 0 0 8px; }
+  label { display: block; font-size: 12px; margin-bottom: 6px; }
+  input[type="file"] { width: 100%; font-size: 12px; }
+  input[type="number"] {
+    width: 70px; background: #0b1118; border: 1px solid #2a3a4a; color: #e8f1fa;
+    border-radius: 4px; padding: 4px 6px; font-size: 12px;
+  }
+  .dims-row { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
+  select {
+    width: 100%; background: #0b1118; border: 1px solid #2a3a4a; color: #e8f1fa;
+    border-radius: 4px; padding: 6px; font-size: 13px; margin-bottom: 8px;
+  }
+  button {
+    width: 100%; min-height: 36px; border: none; border-radius: 6px; background: #38bdf8;
+    color: #0b1118; font-weight: 700; font-size: 13px; cursor: pointer; margin-bottom: 6px;
+  }
+  button.secondary { background: #2a3a4a; color: #e8f1fa; }
+  button.danger { background: #ef4444; color: #0b1118; }
+  .point-row {
+    display: flex; justify-content: space-between; align-items: center; font-size: 12px;
+    padding: 4px 6px; border-radius: 4px; margin-bottom: 2px; background: #0b1118;
+  }
+  .point-row.waypoint { border-left: 3px solid #38bdf8; }
+  .point-row.pad { border-left: 3px solid #f87171; }
+  .point-row .coords { opacity: 0.7; font-family: monospace; }
+  .point-row button.remove-btn {
+    width: auto; min-height: 22px; padding: 0 8px; margin: 0; font-size: 11px; background: #ef4444;
+  }
+  #boardOut {
+    width: 100%; height: 160px; background: #05080c; color: #9fd8ff; font-family: monospace;
+    font-size: 11px; border: 1px solid #2a3a4a; border-radius: 4px; padding: 8px; resize: vertical;
+  }
+  .hint { font-size: 11px; opacity: 0.6; line-height: 1.4; }
+  .crosshair-marker {
+    position: absolute; width: 14px; height: 14px; border: 2px solid #38bdf8;
+    border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none;
+  }
+  .crosshair-marker.pad { border-color: #f87171; }
+  .crosshair-marker .tag {
+    position: absolute; top: 16px; left: 50%; transform: translateX(-50%);
+    font-size: 10px; background: rgba(0,0,0,0.75); padding: 1px 4px; border-radius: 3px; white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+
+<div id="canvas-pane">
+  <div id="canvas-wrap">
+    <canvas id="imgCanvas"></canvas>
+  </div>
+</div>
+
+<div id="sidebar">
+  <h1>AEGIS-AR Calibration</h1>
+  <p class="sub">§4.2/§4.3 click-to-measure tool — exports JSON for src/config/calibration.js</p>
+
+  <div class="section">
+    <h2>1. Load artwork</h2>
+    <input type="file" id="fileInput" accept="image/*" />
+    <div class="dims-row">
+      <label style="margin:0">W: <input type="number" id="dimW" placeholder="auto" /></label>
+      <label style="margin:0">H: <input type="number" id="dimH" placeholder="auto" /></label>
+    </div>
+    <p class="hint">
+      W/H auto-fill from the loaded image. §4.1 pitfall: these MUST match the
+      exact image compiled into targets.mind — edit them only if you are
+      calibrating against a different-sized export of the same artwork.
+    </p>
+  </div>
+
+  <div class="section">
+    <h2>2. Place a point</h2>
+    <select id="pointType">
+      <option value="waypoint">Waypoint (path)</option>
+      <option value="pad">Pad (turret node)</option>
+    </select>
+    <select id="pointLabel"></select>
+    <p class="hint">Click the artwork to place the selected point at that pixel. Click an existing marker to re-pick it (drag not needed — just click precisely).</p>
+  </div>
+
+  <div class="section">
+    <h2>3. Placed points</h2>
+    <div id="pointList"></div>
+    <p class="hint" id="emptyHint">No points placed yet.</p>
+  </div>
+
+  <div class="section">
+    <h2>4. Debug overlay (§4.3)</h2>
+    <label><input type="checkbox" id="toggleOverlay" checked /> Show path polyline + board outline</label>
+    <p class="hint">Acceptance per §4.3: overlay centers should land within ~2mm (~0.007 board units) of the printed centers when viewed through a camera — this 2D check just confirms your clicks are where you meant them.</p>
+  </div>
+
+  <div class="section">
+    <h2>5. Export</h2>
+    <button id="exportBtn">Copy calibration.js snippet</button>
+    <button id="exportJsonBtn" class="secondary">Copy raw pixel JSON</button>
+    <button id="clearBtn" class="danger">Clear all points</button>
+    <textarea id="boardOut" readonly placeholder="Export output appears here..."></textarea>
+  </div>
+</div>
+
+<script>
+/**
+ * All logic inline, no imports — this tool runs standalone in any browser,
+ * completely separate from the game's own module graph (it produces input
+ * FOR src/config/calibration.js, it does not run alongside it).
+ */
+const WAYPOINT_LABELS = ['W0 (spawn)', 'W1', 'W2', 'W3', 'W4', 'W5', 'W6', 'W7 (core)'];
+const PAD_LABELS = ['P1', 'P2', 'P3', 'P4'];
+
+const state = {
+  img: null,
+  W: 0, H: 0,
+  points: { waypoint: {}, pad: {} }, // { waypoint: {0: {px,py}, ...}, pad: {0: {...}, ...} }
+};
+
+const canvas = document.getElementById('imgCanvas');
+const ctx = canvas.getContext('2d');
+const fileInput = document.getElementById('fileInput');
+const dimWInput = document.getElementById('dimW');
+const dimHInput = document.getElementById('dimH');
+const pointTypeSel = document.getElementById('pointType');
+const pointLabelSel = document.getElementById('pointLabel');
+const pointListEl = document.getElementById('pointList');
+const emptyHintEl = document.getElementById('emptyHint');
+const toggleOverlayEl = document.getElementById('toggleOverlay');
+const boardOut = document.getElementById('boardOut');
+
+function populateLabelSelect() {
+  const type = pointTypeSel.value;
+  const labels = type === 'waypoint' ? WAYPOINT_LABELS : PAD_LABELS;
+  pointLabelSel.innerHTML = labels.map((l, i) => `<option value="${i}">${l}</option>`).join('');
+}
+pointTypeSel.addEventListener('change', populateLabelSelect);
+populateLabelSelect();
+
+fileInput.addEventListener('change', (ev) => {
+  const file = ev.target.files[0];
+  if (!file) return;
+  const img = new Image();
+  img.onload = () => {
+    state.img = img;
+    state.W = img.naturalWidth;
+    state.H = img.naturalHeight;
+    dimWInput.value = state.W;
+    dimHInput.value = state.H;
+    canvas.width = state.W;
+    canvas.height = state.H;
+    redraw();
+  };
+  img.src = URL.createObjectURL(file);
+});
+
+canvas.addEventListener('click', (ev) => {
+  if (!state.img) return;
+  const rect = canvas.getBoundingClientRect();
+  // canvas is drawn at native resolution; rect may be scaled by CSS, so map back to native px.
+  const scaleX = canvas.width / rect.width;
+  const scaleY = canvas.height / rect.height;
+  const px = Math.round((ev.clientX - rect.left) * scaleX);
+  const py = Math.round((ev.clientY - rect.top) * scaleY);
+
+  const type = pointTypeSel.value;
+  const idx = Number(pointLabelSel.value);
+  state.points[type][idx] = { px, py };
+  redraw();
+  renderPointList();
+});
+
+function removePoint(type, idx) {
+  delete state.points[type][idx];
+  redraw();
+  renderPointList();
+}
+
+function renderPointList() {
+  const rows = [];
+  for (const [type, label] of [['waypoint', WAYPOINT_LABELS], ['pad', PAD_LABELS]]) {
+    for (const [idxStr, p] of Object.entries(state.points[type])) {
+      const idx = Number(idxStr);
+      rows.push(`
+        <div class="point-row ${type}">
+          <span>${label[idx]}</span>
+          <span class="coords">${p.px}, ${p.py}</span>
+          <button class="remove-btn" data-type="${type}" data-idx="${idx}">×</button>
+        </div>
+      `);
+    }
+  }
+  pointListEl.innerHTML = rows.join('');
+  emptyHintEl.style.display = rows.length ? 'none' : 'block';
+  pointListEl.querySelectorAll('.remove-btn').forEach((btn) => {
+    btn.addEventListener('click', () => removePoint(btn.dataset.type, Number(btn.dataset.idx)));
+  });
+}
+
+function redraw() {
+  if (!state.img) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(state.img, 0, 0, state.W, state.H);
+
+  if (toggleOverlayEl.checked) {
+    // §4.3 debug overlay: path polyline connecting placed waypoints in order, pad crosshairs.
+    const wpEntries = Object.entries(state.points.waypoint).map(([i, p]) => [Number(i), p]).sort((a, b) => a[0] - b[0]);
+    if (wpEntries.length > 1) {
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(wpEntries[0][1].px, wpEntries[0][1].py);
+      for (let i = 1; i < wpEntries.length; i++) ctx.lineTo(wpEntries[i][1].px, wpEntries[i][1].py);
+      ctx.stroke();
+    }
+    for (const [idx, p] of wpEntries) drawCrosshair(p.px, p.py, '#38bdf8', WAYPOINT_LABELS[idx]);
+    for (const [idxStr, p] of Object.entries(state.points.pad)) {
+      drawCrosshair(p.px, p.py, '#f87171', PAD_LABELS[Number(idxStr)]);
+    }
+  }
+}
+
+function drawCrosshair(px, py, color, label) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(px - 10, py); ctx.lineTo(px + 10, py);
+  ctx.moveTo(px, py - 10); ctx.lineTo(px, py + 10);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(px, py, 6, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.font = 'bold 13px monospace';
+  const textW = ctx.measureText(label).width;
+  ctx.fillStyle = 'rgba(0,0,0,0.75)';
+  ctx.fillRect(px - textW / 2 - 3, py + 12, textW + 6, 16);
+  ctx.fillStyle = color;
+  ctx.fillText(label, px - textW / 2, py + 24);
+}
+
+toggleOverlayEl.addEventListener('change', redraw);
+dimWInput.addEventListener('input', () => { state.W = Number(dimWInput.value) || state.W; });
+dimHInput.addEventListener('input', () => { state.H = Number(dimHInput.value) || state.H; });
+
+function px2board(px, py, W, H) {
+  return { x: +(px / W - 0.5).toFixed(4), y: +((H / 2 - py) / W).toFixed(4) };
+}
+
+document.getElementById('exportBtn').addEventListener('click', () => {
+  const W = state.W, H = state.H;
+  const wpEntries = Object.entries(state.points.waypoint).map(([i, p]) => [Number(i), p]).sort((a, b) => a[0] - b[0]);
+  const padEntries = Object.entries(state.points.pad).map(([i, p]) => [Number(i), p]).sort((a, b) => a[0] - b[0]);
+
+  const wpLines = wpEntries.map(([i, p]) => `  { px: ${p.px}, py: ${p.py} }, // ${WAYPOINT_LABELS[i]}`).join('\n');
+  const padLines = padEntries.map(([i, p]) => `  ${i}: { px: ${p.px}, py: ${p.py} }, // ${PAD_LABELS[i]}`).join('\n');
+
+  const snippet = `// Generated by tools/calibrate.html — paste into src/config/calibration.js\n`
+    + `const SOURCE_W = ${W};\nconst SOURCE_H = ${H};\n\n`
+    + `const WAYPOINTS_PX = [\n${wpLines}\n];\n\n`
+    + `const PADS_PX = {\n${padLines}\n};\n`;
+  boardOut.value = snippet;
+  navigator.clipboard?.writeText(snippet);
+});
+
+document.getElementById('exportJsonBtn').addEventListener('click', () => {
+  const W = state.W, H = state.H;
+  const out = {
+    sourceWidth: W, sourceHeight: H,
+    waypoints: Object.entries(state.points.waypoint).map(([i, p]) => ({ index: Number(i), label: WAYPOINT_LABELS[i], px: p.px, py: p.py, board: px2board(p.px, p.py, W, H) })).sort((a,b)=>a.index-b.index),
+    pads: Object.entries(state.points.pad).map(([i, p]) => ({ index: Number(i), label: PAD_LABELS[i], px: p.px, py: p.py, board: px2board(p.px, p.py, W, H) })).sort((a,b)=>a.index-b.index),
+  };
+  const text = JSON.stringify(out, null, 2);
+  boardOut.value = text;
+  navigator.clipboard?.writeText(text);
+});
+
+document.getElementById('clearBtn').addEventListener('click', () => {
+  if (!confirm('Clear all placed points?')) return;
+  state.points = { waypoint: {}, pad: {} };
+  redraw();
+  renderPointList();
+});
+</script>
+</body>
+</html>
