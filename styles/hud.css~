@@ -1,0 +1,214 @@
+/**
+ * AEGIS-AR HUD styling (Blueprint v2.2 §3.9).
+ *
+ * Rules enforced here:
+ *  - viewport-fit=cover + env(safe-area-inset-*) padding (set via meta tag in index.html + vars below)
+ *  - 100dvh, not 100vh
+ *  - Blur policy: flat semi-opaque backgrounds by DEFAULT; backdrop-filter blur is a HIGH-tier
+ *    opt-in only (class `--blur`, toggled by main.js from the quality tier, never by default)
+ *  - Minimum tap target 44x44 CSS px; minimum body text 12px
+ *  - touch-action: manipulation to prevent double-tap zoom (§3.8)
+ */
+
+* { box-sizing: border-box; }
+
+/* Defensive: #start-button is only ever meant to be visible alone (before any
+   overlay shows), but it has no z-index of its own and sits earlier in the DOM
+   than the overlay divs — give it a z-index above .overlay's 10 so it can never
+   be covered if that assumption is ever violated. */
+#start-button { z-index: 20; }
+
+html {
+  margin: 0;
+  width: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  background: #000;
+}
+
+body {
+  margin: 0;
+  width: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  /* Must remain transparent so MindAR's camera <video> is never obscured. */
+  background: transparent;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  touch-action: manipulation;
+}
+
+#ar-container {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100dvh;
+  z-index: 0;
+  background: transparent;
+}
+
+#hud-root {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100dvh;
+  pointer-events: none; /* re-enabled selectively on interactive children */
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+/* ---------- Dock (§3.9, §8, D9) ---------- */
+
+#dock {
+  position: absolute;
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 10px;
+  pointer-events: auto;
+}
+
+.dock-pad-slot {
+  position: relative;
+}
+
+.dock-pad {
+  min-width: 56px;
+  min-height: 48px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(20, 28, 38, 0.82); /* flat semi-opaque, NOT backdrop-filter, by default */
+  color: #e8f1fa;
+  text-align: center;
+  cursor: pointer;
+  position: relative;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font: inherit;
+}
+#hud-root.quality-high .dock-pad.--blur {
+  backdrop-filter: blur(10px); /* HIGH-tier opt-in only, never the default (§3.9) */
+}
+.dock-pad--locked { opacity: 0.45; cursor: not-allowed; }
+.dock-pad__label { font-size: 13px; font-weight: 700; }
+.dock-pad__status { font-size: 12px; opacity: 0.85; margin-top: 2px; }
+.dock-pad__ring {
+  width: 18px; height: 18px; margin: 4px auto 0; border-radius: 50%;
+  background: conic-gradient(#38bdf8 calc(var(--progress, 0) * 100%), rgba(255, 255, 255, 0.18) 0);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+}
+.dock-pad__picker {
+  position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%);
+  display: flex; gap: 6px; background: rgba(12, 18, 26, 0.94); padding: 6px; border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  z-index: 6;
+}
+.dock-type-btn {
+  min-width: 44px; min-height: 44px; padding: 0 10px; border-radius: 6px; border: none; font-size: 12px;
+  font-weight: 700; color: #0b1118; cursor: pointer;
+}
+.dock-type-btn--pulse  { background: #38bdf8; }
+.dock-type-btn--cryo   { background: #60e8ff; }
+.dock-type-btn--cannon { background: #f87171; }
+
+/* ---------- Top HUD & Telemetry pill + panel (§5.3) ---------- */
+
+#telemetry-pill {
+  position: absolute; top: calc(10px + env(safe-area-inset-top)); left: 10px;
+  min-height: 36px; padding: 6px 10px; border-radius: 8px; background: rgba(20, 28, 38, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #9fd8ff; font-size: 12px; font-weight: 600; pointer-events: auto; cursor: pointer;
+}
+#hud-top-right {
+  position: absolute; top: calc(10px + env(safe-area-inset-top)); right: 10px;
+  display: flex; align-items: center; gap: 8px; pointer-events: none;
+}
+#hud-status {
+  padding: 6px 10px; border-radius: 8px; background: rgba(20, 28, 38, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.12); color: #e8f1fa; font-size: 12px; font-weight: 700;
+}
+.hud-pill-btn {
+  min-width: 44px; min-height: 44px; padding: 0 12px; border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(20, 28, 38, 0.88);
+  color: #e8f1fa; font-size: 12px; font-weight: 700; cursor: pointer; pointer-events: auto;
+}
+.telemetry-panel {
+  position: absolute; top: calc(44px + env(safe-area-inset-top)); left: 10px;
+  background: rgba(10, 14, 20, 0.92); color: #cfe8ff; font-size: 12px;
+  padding: 10px; border-radius: 8px; pointer-events: auto; min-width: 220px;
+}
+.telemetry-row { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; }
+.telemetry-copy { margin-top: 6px; min-height: 36px; width: 100%; border-radius: 6px; border: none;
+  background: #38bdf8; color: #0b1118; font-weight: 700; cursor: pointer; }
+
+/* ---------- Full-screen overlays (§2.4, §3.11, §8) ---------- */
+
+.overlay {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  background: rgba(5, 8, 12, 0.88); pointer-events: auto; color: #e8f1fa; text-align: center;
+  z-index: 10;
+}
+/*
+ * REAL BUG, confirmed by reading this file (not assumed): `.overlay` and the
+ * browser's built-in `[hidden] { display: none }` have EQUAL CSS specificity
+ * (one class selector vs one attribute selector). On a tie, the LATER rule in
+ * the cascade wins — and author stylesheets always come after the UA
+ * stylesheet, so `.overlay`'s `display: flex` was beating `[hidden]` outright.
+ * `el.hidden = true` in overlays.js therefore hid NOTHING: all overlays were
+ * visible and full-screen from page load, each with `pointer-events: auto`,
+ * stacked in DOM-append order — so the LAST one built sat on top and ate
+ * every tap, including on the START button underneath it. START never
+ * fired, boot() never ran, getUserMedia was never even called. That explains
+ * both the earlier "Camera Access Needed on load, no prompt" report AND why
+ * the prompt stopped appearing entirely after arLoadError was added last.
+ */
+[hidden],
+.overlay[hidden],
+#start-button[hidden] { display: none !important; }
+
+/* Scanning must show the live camera feed through it, and not eat taps while a
+   relock countdown is expected to feel less blocking than a hard full-stop error. */
+.overlay--scanning { background: transparent; pointer-events: none; }
+.overlay--relock   { background: rgba(5, 8, 12, 0.45); }
+.overlay__panel { max-width: 320px; padding: 20px; }
+.overlay__panel--alert .overlay__title { color: #f87171; }
+.overlay__title { font-size: 20px; font-weight: 800; margin: 0 0 10px; }
+.overlay__countdown { font-size: 48px; font-weight: 800; margin-top: 12px; }
+.overlay__bestrun { font-size: 13px; opacity: 0.85; margin-top: 4px; }
+.overlay__actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.overlay__btn {
+  min-width: 44px; min-height: 44px; margin-top: 14px; padding: 0 20px; border-radius: 8px;
+  border: none; background: #38bdf8; color: #0b1118; font-weight: 700; font-size: 14px; cursor: pointer;
+}
+.overlay__btn--secondary { background: #2a3a4a; color: #e8f1fa; }
+.overlay__progress { width: 200px; height: 6px; background: rgba(255,255,255,0.15); border-radius: 4px; margin-top: 14px; overflow: hidden; }
+.overlay__progress-bar { height: 100%; width: 0%; background: #38bdf8; transition: width 0.2s; }
+.board-silhouette { width: 220px; height: 156px; margin: 0 auto 14px; border: 2px dashed rgba(255,255,255,0.5); border-radius: 8px; }
+.spinner { width: 32px; height: 32px; margin: 0 auto 10px; border: 3px solid rgba(255,255,255,0.2);
+  border-top-color: #38bdf8; border-radius: 50%; animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ---------- Onboarding (§8: guided LVL01 overlay) ---------- */
+
+.onboarding-layer {
+  position: absolute; inset: 0; pointer-events: none; z-index: 5;
+}
+.onboarding-callout {
+  position: absolute; transform: translate(-50%, -100%);
+  background: rgba(16, 24, 34, 0.95); color: #e8f1fa; padding: 8px 12px;
+  border-radius: 8px; font-size: 13px; max-width: 220px; text-align: center;
+  border: 1px solid #38bdf8;
+}
+.onboarding-arrow {
+  position: absolute; bottom: -8px; left: 50%; transform: translateX(-50%);
+  width: 0; height: 0; border-left: 8px solid transparent; border-right: 8px solid transparent;
+  border-top: 8px solid #38bdf8;
+}
+.onboarding-skip {
+  position: absolute; bottom: calc(130px + env(safe-area-inset-bottom)); left: 50%;
+  transform: translateX(-50%); pointer-events: auto; font-size: 13px; padding: 0 16px;
+  min-height: 36px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner { animation: none; }
+}

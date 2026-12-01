@@ -1,5 +1,5 @@
 /**
- * AEGIS-AR bootstrap — Native Android WebXR Edition (immersive-ar + hit-test + anchors).
+ * AEGIS-AR bootstrap — Landscape-First Android WebXR Edition.
  */
 import * as THREE from 'three';
 
@@ -26,12 +26,19 @@ import { maybeShowOnboarding } from './ui/onboarding.js';
 import { recordVictory } from './ui/progress.js';
 import { createSynth } from './audio/synth.js';
 
-const A4_WIDTH_M = 0.297;   // 29.7 cm physical A4 landscape width
-const A4_HEIGHT_M = 0.210;  // 21.0 cm physical A4 landscape height
+const A4_WIDTH_M = 0.297;     // 29.7 cm physical A4 landscape width
+const A4_HEIGHT_M = 0.210;    // 21.0 cm physical A4 landscape height
+const HIT_GRACE_SEC = 0.45;   // Keep hit-test lock valid across brief 1-frame tap shakes
 
 const xrOverlay = document.getElementById('xr-overlay');
 const hudRoot = document.getElementById('hud-root');
 const overlays = buildOverlays(xrOverlay);
+
+// Non-blocking portrait orientation hint banner (auto-hides in landscape via CSS)
+const landscapeHint = document.createElement('div');
+landscapeHint.id = 'landscape-hint';
+landscapeHint.textContent = '↻ ROTATE PHONE TO LANDSCAPE FOR A4 ALIGNMENT';
+hudRoot.appendChild(landscapeHint);
 
 function showFatalError(msg) {
   overlays.hide('loading');
@@ -41,7 +48,7 @@ function showFatalError(msg) {
   overlays.show('compatibility');
 }
 
-// Prevent HUD/overlay button taps from leaking through as 3D XR select events.
+// Prevent HUD/overlay taps from firing 3D XR select events
 xrOverlay.addEventListener('beforexrselect', (ev) => {
   if (ev.target && ev.target !== xrOverlay) {
     ev.preventDefault();
@@ -114,6 +121,13 @@ async function boot() {
   document.documentElement.style.background = 'transparent';
   document.body.style.background = 'transparent';
 
+  // Request landscape orientation lock inside the user gesture where supported
+  try {
+    if (screen.orientation?.lock) {
+      await screen.orientation.lock('landscape').catch(() => {});
+    }
+  } catch (_) {}
+
   overlays.setLoadingProgress(20);
   overlays.show('loading');
 
@@ -156,9 +170,7 @@ async function boot() {
     renderer.xr.setReferenceSpaceType('local');
     container.appendChild(renderer.domElement);
 
-    // Three.js r151.3 checks `session.renderState.layers === undefined` to choose
-    // classic XRWebGLLayer over XRProjectionLayer. Shadowing `layers` during
-    // setSession forces r151.3 onto XRWebGLLayer with proper alpha passthrough.
+    // Shadow session.renderState.layers so Three.js r151.3 uses classic XRWebGLLayer
     Object.defineProperty(session.renderState, 'layers', {
       configurable: true,
       get: () => undefined,
@@ -184,6 +196,7 @@ async function boot() {
     const hitTestSource = await session.requestHitTestSource({ space: viewerRefSpace });
 
     overlays.setLoadingProgress(100);
+    hudRoot.classList.add('ar-active');
 
     // Root anchor on the physical desk, scaled so 1.0 board unit = 29.7 cm (A4 width)
     const xrAnchorGroup = new THREE.Group();
@@ -200,16 +213,9 @@ async function boot() {
     scene.add(reticle.group);
 
     const telemetryPill = document.getElementById('telemetry-pill');
-    const hudTopRight = document.getElementById('hud-top-right');
     const hudStatusEl = document.getElementById('hud-status');
     const pauseBtn = document.getElementById('pause-button');
     const realignBtn = document.getElementById('realign-button');
-
-    if (hudTopRight) {
-      hudTopRight.style.flexWrap = 'wrap';
-      hudTopRight.style.justifyContent = 'flex-end';
-      hudTopRight.style.maxWidth = '56%';
-    }
 
     overlays.hide('loading');
     overlays.show('scanning');
@@ -218,10 +224,26 @@ async function boot() {
     uiState.boot(); // -> SCANNING
 
     let isAligning = true;
+    let isLocking = false;
     let hasValidHit = false;
-    let lastHitResult = null;
+    let lastHitTimestamp = -999;
+    let manualYawOffset = 0;
     let xrWorldAnchor = null;
+    let pendingAnchorPose = null;
     let firstPlacement = true;
+
+    // Alignment control bar: yaw nudge + lock button
+    const alignControls = document.createElement('div');
+    alignControls.id = 'align-controls';
+
+    const rotateBtn = document.createElement('button');
+    rotateBtn.id = 'rotate-reticle-btn';
+    rotateBtn.type = 'button';
+    rotateBtn.textContent = '↻ 15°';
+    rotateBtn.className = 'overlay__btn overlay__btn--secondary';
+    rotateBtn.addEventListener('click', () => {
+      manualYawOffset = (manualYawOffset + Math.PI / 12) % (Math.PI * 2);
+    });
 
     const placeBtn = document.createElement('button');
     placeBtn.id = 'place-board-btn';
@@ -229,18 +251,17 @@ async function boot() {
     placeBtn.textContent = 'SCANNING SURFACE...';
     placeBtn.className = 'overlay__btn';
     placeBtn.disabled = true;
-    placeBtn.style.position = 'absolute';
-    placeBtn.style.bottom = 'calc(44px + env(safe-area-inset-bottom))';
-    placeBtn.style.left = '50%';
-    placeBtn.style.transform = 'translateX(-50%)';
-    placeBtn.style.pointerEvents = 'auto';
     placeBtn.style.opacity = '0.6';
-    hudRoot.appendChild(placeBtn);
+
+    alignControls.appendChild(rotateBtn);
+    alignControls.appendChild(placeBtn);
+    hudRoot.appendChild(alignControls);
 
     function setAlignmentMode(active) {
       isAligning = active;
+      isLocking = false;
       reticle.group.visible = active && hasValidHit;
-      placeBtn.hidden = !active;
+      alignControls.hidden = !active;
       realignBtn.hidden = active || firstPlacement;
       if (active) {
         telemetryPill.textContent = 'ARCORE // ALIGN A4';
@@ -251,32 +272,33 @@ async function boot() {
       }
     }
 
-    async function lockBoardToSurface() {
-      if (!isAligning || !hasValidHit) return;
+    function lockBoardToSurface() {
+      if (!isAligning || !hasValidHit || isLocking) return;
+      isLocking = true;
 
+      // Release prior anchor if re-aligning
       if (xrWorldAnchor) {
         try { xrWorldAnchor.delete(); } catch (_) {}
         xrWorldAnchor = null;
       }
 
+      // Snap board immediately to the smoothed reticle transform
       xrAnchorGroup.position.copy(reticle.group.position);
       xrAnchorGroup.quaternion.copy(reticle.group.quaternion);
       xrAnchorGroup.visible = true;
 
-      if (lastHitResult && typeof lastHitResult.createAnchor === 'function') {
-        try {
-          xrWorldAnchor = await lastHitResult.createAnchor();
-        } catch (err) {
-          console.warn('[AEGIS-AR] Optional XRAnchor creation skipped:', err);
-        }
-      }
+      // Queue hardware XRAnchor creation inside the next active XRFrame
+      pendingAnchorPose = {
+        pos: reticle.group.position.clone(),
+        quat: reticle.group.quaternion.clone(),
+      };
 
       setAlignmentMode(false);
 
       if (firstPlacement) {
         firstPlacement = false;
         realignBtn.hidden = false;
-        uiState.onTargetFoundFirstTime(); // -> TITLE
+        uiState.onTargetFoundFirstTime();
         loadLevel(0);
       } else if (uiState.current === States.PAUSED_USER) {
         resumeByUser();
@@ -284,8 +306,12 @@ async function boot() {
     }
 
     placeBtn.addEventListener('click', lockBoardToSurface);
+
+    // Allow tapping anywhere on the camera view (outside HUD buttons) to lock as well
     session.addEventListener('select', () => {
-      if (isAligning && hasValidHit) lockBoardToSurface();
+      if (isAligning && hasValidHit && !isLocking) {
+        lockBoardToSurface();
+      }
     });
 
     realignBtn.addEventListener('click', () => {
@@ -375,11 +401,6 @@ async function boot() {
       btn.type = 'button';
       btn.textContent = S.startWave;
       btn.className = 'overlay__btn';
-      btn.style.position = 'absolute';
-      btn.style.bottom = 'calc(156px + env(safe-area-inset-bottom))';
-      btn.style.left = '50%';
-      btn.style.transform = 'translateX(-50%)';
-      btn.style.pointerEvents = 'auto';
       btn.addEventListener('click', () => {
         sim.input({ t: 'start' });
         uiState.startWave();
@@ -455,10 +476,37 @@ async function boot() {
     const flatForward = new THREE.Vector3();
     const upVec = new THREE.Vector3(0, 1, 0);
     const rotMat = new THREE.Matrix4();
+    const yawQuat = new THREE.Quaternion();
 
     function updateWebXRTracking(xrFrame, elapsedSec) {
       if (!xrFrame) return;
 
+      // 0. Create hardware XRAnchor inside the active XRFrame when requested
+      if (pendingAnchorPose) {
+        const req = pendingAnchorPose;
+        pendingAnchorPose = null;
+        if (typeof xrFrame.createAnchor === 'function' && typeof window.XRRigidTransform === 'function') {
+          try {
+            const xform = new XRRigidTransform(
+              { x: req.pos.x, y: req.pos.y, z: req.pos.z, w: 1 },
+              { x: req.quat.x, y: req.quat.y, z: req.quat.z, w: req.quat.w }
+            );
+            xrFrame.createAnchor(xform, localRefSpace).then((anchor) => {
+              if (!isAligning) {
+                xrWorldAnchor = anchor;
+              } else {
+                try { anchor.delete(); } catch (_) {}
+              }
+            }).catch((err) => {
+              console.warn('[AEGIS-AR] XRAnchor creation fallback to local space:', err);
+            });
+          } catch (err) {
+            console.warn('[AEGIS-AR] XRRigidTransform fallback:', err);
+          }
+        }
+      }
+
+      // 1. Track locked ARCore world anchor pose
       if (!isAligning && xrWorldAnchor) {
         const anchorPose = xrFrame.getPose(xrWorldAnchor.anchorSpace, localRefSpace);
         if (anchorPose) {
@@ -477,35 +525,47 @@ async function boot() {
         return;
       }
 
+      // 2. While aligning, project and smooth the 29.7 x 21.0 cm A4 reticle
       if (isAligning) {
         const hitResults = xrFrame.getHitTestResults(hitTestSource);
         if (hitResults.length > 0) {
-          const hit = hitResults[0];
-          const pose = hit.getPose(localRefSpace);
+          const pose = hitResults[0].getPose(localRefSpace);
           if (pose) {
-            if (!hasValidHit) {
-              overlays.hide('scanning');
-            }
+            const firstHit = !hasValidHit;
             hasValidHit = true;
-            lastHitResult = hit;
-            reticle.group.visible = true;
+            lastHitTimestamp = elapsedSec;
 
-            hitPos.set(
-              pose.transform.position.x,
-              pose.transform.position.y,
-              pose.transform.position.z
-            );
-            reticle.group.position.copy(hitPos);
+            if (firstHit) {
+              overlays.hide('scanning');
+              reticle.group.position.set(
+                pose.transform.position.x,
+                pose.transform.position.y,
+                pose.transform.position.z
+              );
+            } else {
+              hitPos.set(
+                pose.transform.position.x,
+                pose.transform.position.y,
+                pose.transform.position.z
+              );
+              reticle.group.position.lerp(hitPos, 0.35);
+            }
+
+            reticle.group.visible = true;
 
             const xrCam = renderer.xr.getCamera();
             camWorldPos.setFromMatrixPosition(xrCam.matrixWorld);
-            flatForward.subVectors(hitPos, camWorldPos).setY(0);
+            flatForward.subVectors(reticle.group.position, camWorldPos).setY(0);
             if (flatForward.lengthSq() > 1e-5) {
               flatForward.normalize();
               const rightVec = new THREE.Vector3().crossVectors(flatForward, upVec).normalize();
               const backVec = new THREE.Vector3().crossVectors(rightVec, upVec).normalize();
               rotMat.makeBasis(rightVec, upVec, backVec);
               reticle.group.quaternion.setFromRotationMatrix(rotMat);
+              if (manualYawOffset !== 0) {
+                yawQuat.setFromAxisAngle(upVec, manualYawOffset);
+                reticle.group.quaternion.multiply(yawQuat);
+              }
             }
 
             reticle.fillMat.opacity = 0.06 + 0.04 * Math.sin(elapsedSec * 4);
@@ -517,11 +577,15 @@ async function boot() {
           }
         }
 
+        // Keep lock valid during short hit-test blips (< 450 ms) so tapping never drops
+        if (hasValidHit && (elapsedSec - lastHitTimestamp) < HIT_GRACE_SEC) {
+          return;
+        }
+
         if (hasValidHit) {
           overlays.show('scanning');
         }
         hasValidHit = false;
-        lastHitResult = null;
         reticle.group.visible = false;
         placeBtn.disabled = true;
         placeBtn.style.opacity = '0.6';
