@@ -12,6 +12,12 @@
 
 * { box-sizing: border-box; }
 
+/* Defensive: #start-button is only ever meant to be visible alone (before any
+   overlay shows), but it has no z-index of its own and sits earlier in the DOM
+   than the overlay divs — give it a z-index above .overlay's 10 so it can never
+   be covered if that assumption is ever violated. */
+#start-button { z-index: 20; }
+
 html, body {
   margin: 0;
   width: 100%;
@@ -103,7 +109,29 @@ html, body {
 .overlay {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   background: rgba(5, 8, 12, 0.88); pointer-events: auto; color: #e8f1fa; text-align: center;
+  z-index: 10;
 }
+/*
+ * REAL BUG, confirmed by reading this file (not assumed): `.overlay` and the
+ * browser's built-in `[hidden] { display: none }` have EQUAL CSS specificity
+ * (one class selector vs one attribute selector). On a tie, the LATER rule in
+ * the cascade wins — and author stylesheets always come after the UA
+ * stylesheet, so `.overlay`'s `display: flex` was beating `[hidden]` outright.
+ * `el.hidden = true` in overlays.js therefore hid NOTHING: all overlays were
+ * visible and full-screen from page load, each with `pointer-events: auto`,
+ * stacked in DOM-append order — so the LAST one built sat on top and ate
+ * every tap, including on the START button underneath it. START never
+ * fired, boot() never ran, getUserMedia was never even called. That explains
+ * both the earlier "Camera Access Needed on load, no prompt" report AND why
+ * the prompt stopped appearing entirely after arLoadError was added last.
+ */
+.overlay[hidden],
+#start-button[hidden] { display: none !important; }
+
+/* Scanning must show the live camera feed through it, and not eat taps while a
+   relock countdown is expected to feel less blocking than a hard full-stop error. */
+.overlay--scanning { background: transparent; pointer-events: none; }
+.overlay--relock   { background: rgba(5, 8, 12, 0.45); }
 .overlay__panel { max-width: 320px; padding: 20px; }
 .overlay__panel--alert .overlay__title { color: #f87171; }
 .overlay__title { font-size: 20px; font-weight: 800; margin: 0 0 10px; }

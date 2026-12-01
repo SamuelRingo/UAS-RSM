@@ -495,6 +495,56 @@ DevTools console while reproducing this. Two cases:
   object logged there (e.g. `NotAllowedError`, `NotReadableError`,
   `OverconstrainedError`) names the real cause.
 
+## Correction: the REAL root cause was CSS, not the err/no-err logic above
+
+The fix above (distinguishing a real `Error` from MindAR's swallowed camera error)
+was reasonable and is kept, but it was treating a symptom, not the disease. The
+user pushed back on my claim that "no permission prompt even though camera was
+reachable" was expected/not-a-bug — correctly. It WAS a bug, and a more
+fundamental one, confirmed by actually reading `styles/hud.css`:
+
+**Root cause:** `.overlay { ...; display: flex; ... }` had no `[hidden]`
+override anywhere in the stylesheet. `.overlay` (one class selector) and the
+browser's built-in `[hidden] { display: none }` (one attribute selector) have
+EQUAL CSS specificity. On a tie, the LATER rule in the cascade wins, and author
+stylesheets always come after the user-agent stylesheet — so `.overlay`'s
+`display: flex` was beating `[hidden]` outright. `el.hidden = true` in
+`overlays.js` was therefore hiding nothing: all eight overlay `<div>`s were
+visible, full-screen, `pointer-events: auto`, from the very first paint —
+stacked in DOM-append order, so whichever one was added LAST in the array sat
+on top and silently ate every tap, including on the START button underneath
+it (which itself had no `z-index`, compounding the problem). START never
+fired, `boot()` never ran, `getUserMedia` was never even called — which is
+exactly why no permission prompt ever appeared, with or without the camera
+already being allowed in OS settings.
+
+This also fully explains the ORIGINAL "Camera Access Needed" report from
+before `arLoadError` existed: back then `permission` was last in the overlay
+array, so it was always the topmost, always-visible overlay, regardless of
+whether anything had actually failed.
+
+**Fix applied to `styles/hud.css`:**
+- `.overlay[hidden], #start-button[hidden] { display: none !important; }` —
+  the actual fix; `!important` so no future per-overlay rule can silently
+  reintroduce this
+- `.overlay--scanning { background: transparent; pointer-events: none; }` —
+  the scanning overlay's 88%-opaque shared background was also hiding the
+  live camera feed the player needs to see the board through
+- `.overlay--relock { background: rgba(5, 8, 12, 0.45); }` — lighter than the
+  default so a relock feels like a brief interruption, not a hard stop
+- `z-index: 10` on `.overlay`, `z-index: 20` on `#start-button` — defensive
+  stacking so DOM-append order can never silently decide this again
+
+**Lesson:** I verified the err/no-err distinction by reading MindAR's source,
+which was correct as far as it went, but I never actually re-read `hud.css`
+against the NEW symptom (no prompt at all) — I reasoned about the JS failure
+path and stopped there. The bug was one layer up, in CSS the JS never touches.
+Don't stop investigating at the first plausible explanation that fits part of
+the symptom; re-check the files that are actually in the picture, especially
+when a detail doesn't fully fit (here: "it always asked before, now it never
+does" should have been the trigger to look at paint/visibility, not just
+the camera's own error path).
+
 ## tools/calibrate.html — built
 
 Per §3.2/§4.2: load the artwork, click centers, export JSON (or a ready-to-
