@@ -791,8 +791,10 @@ async function boot() {
         }
       },
       onRender(alpha, frameDt) {
-        elapsedSec += frameDt;
         const xrFrame = renderer.xr.getFrame();
+        if (renderer.xr.isPresenting && !xrFrame) return;
+
+        elapsedSec += frameDt;
         updateWebXRTracking(xrFrame, elapsedSec);
 
         if (!sim || !board) {

@@ -156,6 +156,14 @@ function buildA4AlignmentReticle() {
   return { group, fillMat };
 }
 
+function getPadPos(padsObj, padId) {
+  if (!padsObj || padId === undefined || padId === null) return null;
+  if (Array.isArray(padsObj)) {
+    return padsObj.find((p) => Number(p.id) === Number(padId)) || null;
+  }
+  return padsObj[padId] || padsObj[String(padId)] || null;
+}
+
 async function boot() {
   if (startScreen) startScreen.hidden = true;
   document.documentElement.style.background = 'transparent';
@@ -311,8 +319,8 @@ async function boot() {
       return b;
     }
     const redoBtn = makeAlignBtn('redo-corners-btn', 'REDO', true);
-    const rotLeftBtn = makeAlignBtn('rotate-left-btn', '\u21BA 1\u00B0', true);
-    const rotRightBtn = makeAlignBtn('rotate-right-btn', '\u21BB 1\u00B0', true);
+    const rotLeftBtn = makeAlignBtn('rotate-left-btn', '↺ 1°', true);
+    const rotRightBtn = makeAlignBtn('rotate-right-btn', '↻ 1°', true);
     const placeBtn = makeAlignBtn('place-board-btn', 'SCANNING SURFACE...', false);
     placeBtn.disabled = true;
     placeBtn.style.opacity = '0.6';
@@ -322,12 +330,12 @@ async function boot() {
 
     function placeLabel() {
       if (calibrated) return 'LOCK BOARD';
-      return cornerMarks.length === 0 ? 'MARK \u25B2 CORNER' : 'MARK QR CORNER';
+      return cornerMarks.length === 0 ? 'MARK ▲ CORNER' : 'MARK QR CORNER';
     }
     function pillLabel() {
       if (calibrated) return 'CHECK FIT // NUDGE OR LOCK';
       return cornerMarks.length === 0
-        ? 'AIM + AT OUTER CORNER OF \u25B2 BLOCK'
+        ? 'AIM + AT OUTER CORNER OF ▲ BLOCK'
         : 'AIM + AT OUTER CORNER OF QR BLOCK';
     }
     function setAlignText(btnText, pillText) {
@@ -506,44 +514,56 @@ async function boot() {
     }
 
     function loadLevel(levelIndex) {
-      disposeBoard();
-      const level = LEVELS[levelIndex];
-      currentLevelIndex = levelIndex;
+      let step = 'dispose';
+      try {
+        disposeBoard();
+        const level = LEVELS[levelIndex];
+        currentLevelIndex = levelIndex;
 
-      path = buildPath(loadWaypoints());
-      padPositions = loadPads();
-      sim = createSim(level, path, padPositions, TURRETS, ENEMIES);
+        step = 'simulation';
+        path = buildPath(loadWaypoints());
+        padPositions = loadPads();
+        sim = createSim(level, path, padPositions, TURRETS, ENEMIES);
 
-      lighting = buildLighting(boardRoot, qualityTier);
-      shadowCatcher = buildShadowCatcher(boardRoot, qualityTier);
-      buildEnvironment(renderer, scene, qualityTier);
-      board = buildBoard(boardRoot, path.waypoints, padPositions, level.pads);
-      pools = createPools(boardRoot, qualityTier);
-      hologram = buildHologram(boardRoot);
+        step = 'lighting & environment';
+        lighting = buildLighting(boardRoot, qualityTier);
+        shadowCatcher = buildShadowCatcher(boardRoot, qualityTier);
+        buildEnvironment(renderer, scene, qualityTier);
 
-      renderer.compile(scene, camera);
+        step = 'board mesh';
+        board = buildBoard(boardRoot, path.waypoints, padPositions, level.pads);
 
-      dock = buildDock(dockEl, {
-        padIds: level.pads,
-        onSelectType: (padId, type) => sim.input({ t: 'swap', pad: padId, type }),
-      });
-      if (dockEl) dockEl.hidden = isAligning;
+        step = 'pools & hologram';
+        pools = createPools(boardRoot, qualityTier);
+        hologram = buildHologram(boardRoot);
 
-      padInput = attachPadTapInput({
-        renderer,
-        camera,
-        padHitMeshes: board.padHitMeshes,
-        isEnabled: () => !isAligning && xrAnchorGroup.visible,
-        onPadTap: (padId) => dock.padEls[padId]?.el.click(),
-      });
+        step = 'dock & input';
+        dock = buildDock(dockEl, {
+          padIds: level.pads,
+          onSelectType: (padId, type) => sim.input({ t: 'swap', pad: padId, type }),
+        });
+        if (dockEl) dockEl.hidden = isAligning;
 
-      uiState.startPrep();
-      if (levelIndex === 0) {
-        onboarding = maybeShowOnboarding(hudRoot, dock.padEls, showPrepStartButton);
-      } else {
-        showPrepStartButton();
+        padInput = attachPadTapInput({
+          renderer,
+          camera,
+          padHitMeshes: board.padHitMeshes,
+          isEnabled: () => !isAligning && xrAnchorGroup.visible,
+          onPadTap: (padId) => dock.padEls[padId]?.el.click(),
+        });
+
+        step = 'prep UI';
+        uiState.startPrep();
+        if (levelIndex === 0) {
+          onboarding = maybeShowOnboarding(hudRoot, dock.padEls, showPrepStartButton);
+        } else {
+          showPrepStartButton();
+        }
+        if (isAligning) setCombatUiHidden(true);
+      } catch (err) {
+        console.error(`[AEGIS-AR] loadLevel(${levelIndex}) failed at "${step}":`, err);
+        showFatalError(`LEVEL LOAD ERROR (${step})`, err?.message || String(err));
       }
-      if (isAligning) setCombatUiHidden(true);
     }
 
     function showPrepStartButton() {
@@ -728,7 +748,6 @@ async function boot() {
         if (uiState.current !== States.PLAYING) return;
         sim.step(dt);
         const events = sim.drainEvents();
-        const padPosMap = padPositions ? new Map(padPositions.map((p) => [p.id, p])) : null;
         for (const ev of events) {
           if (ev.type === 'victory') {
             const snap = sim.snapshot();
@@ -745,7 +764,7 @@ async function boot() {
             if (board?.pads && ev.pad !== undefined) {
               triggerPadFireAnim(board.pads[ev.pad]);
             }
-            const origin = ev.pos || (padPosMap && ev.pad !== undefined ? padPosMap.get(ev.pad) : null);
+            const origin = ev.pos || getPadPos(padPositions, ev.pad);
             const target = ev.targetPos || ev.pos;
             if (ev.kind === 'pulse') {
               if (origin) pools.spawnBeamFlash(origin, false);
@@ -772,11 +791,14 @@ async function boot() {
         }
       },
       onRender(alpha, frameDt) {
+        const xrFrame = renderer.xr.getFrame();
+        if (renderer.xr.isPresenting && !xrFrame) return;
+
         elapsedSec += frameDt;
         const xrFrame = renderer.xr.getFrame();
         updateWebXRTracking(xrFrame, elapsedSec);
 
-        if (!sim) {
+        if (!sim || !board) {
           renderer.render(scene, camera);
           maybeDowngradeTier(frameDt * 1000, frameDt);
           telemetry.update({ loopTelemetry: loop.telemetry, video: null, filterParams: xrTelemetryMeta, qualityTier });
