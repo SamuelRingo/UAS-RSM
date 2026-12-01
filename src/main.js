@@ -1,5 +1,5 @@
 /**
- * AEGIS-AR bootstrap — Landscape WebXR with 2-Corner A4 Fit (NW -> NE).
+ * AEGIS-AR bootstrap — Landscape-First Android WebXR Edition.
  */
 import * as THREE from 'three';
 
@@ -26,11 +26,17 @@ import { maybeShowOnboarding } from './ui/onboarding.js';
 import { recordVictory } from './ui/progress.js';
 import { createSynth } from './audio/synth.js';
 
-const A4_ASPECT = 595 / 842;   // Exact height/width aspect ratio of A4 - 1(4).png (0.70665)
-const DEFAULT_WIDTH_M = 0.297; // 29.7 cm nominal A4 landscape width
-const MIN_WIDTH_M = 0.14;      // Guard against accidental double-taps on the same corner
-const MAX_WIDTH_M = 0.48;
-const HIT_GRACE_SEC = 0.45;    // Hold surface lock across brief 1-frame tap shakes
+const A4_WIDTH_M = 0.297;     // 29.7 cm physical A4 landscape width
+const A4_HEIGHT_M = 0.210;    // 21.0 cm physical A4 landscape height
+const HIT_GRACE_SEC = 0.45;   // Keep hit-test lock valid across brief 1-frame tap shakes
+
+// The printed map (aegis-ar-map.png, 842x595 px) has a dark frame whose outer corners are the
+// corner blocks (top-left = triangle block, bottom-right = QR block). Measured from the PNG:
+// frame spans x 36..806, y 35..560. Board units: 1.0 = image width, so the half-extents are:
+const FRAME_HALF_W = (806 - 36) / 2 / 842;    // 0.4572
+const FRAME_HALF_H = (560 - 35) / 2 / 842;    // 0.3118
+const MARK_SAMPLE_MIN_AGE = 0.10;  // average hits from 0.10-0.40 s BEFORE the tap, so the
+const MARK_SAMPLE_MAX_AGE = 0.40;  // finger press itself can't shake the marked point
 
 const xrOverlay = document.getElementById('xr-overlay');
 const hudRoot = document.getElementById('hud-root');
@@ -70,90 +76,66 @@ if (detectInAppBrowser()) {
 let qualityTier = 'MED';
 const TIER_PIXEL_RATIO_CAP = { HIGH: 2, MED: 1.5, LOW: 1 };
 
-/**
- * Builds the 3D alignment visuals:
- *  - cursor: precision tabletop crosshair for picking corners
- *  - pinNW: glowing corner beacon dropped on Top-Left (NW)
- *  - previewBox: unit-width (1.0 x A4_ASPECT) A4 wireframe anchored at NW (0,0,0)
- *    so scaling by `dist` stretches cleanly from NW to NE in real time.
- */
-function buildCornerFitVisuals() {
-  // 1. Tabletop aim cursor
-  const cursor = new THREE.Group();
-  cursor.visible = false;
+function buildA4AlignmentReticle() {
+  const group = new THREE.Group();
+  group.visible = false;
 
-  const crossVerts = [
-    -0.018, 0.002, 0,  0.018, 0.002, 0,
-    0, 0.002, -0.018,  0, 0.002, 0.018,
-  ];
-  const crossGeo = new THREE.BufferGeometry();
-  crossGeo.setAttribute('position', new THREE.Float32BufferAttribute(crossVerts, 3));
-  cursor.add(new THREE.LineSegments(crossGeo, new THREE.LineBasicMaterial({ color: 0x38bdf8 })));
+  const hw = A4_WIDTH_M / 2;
+  const hh = A4_HEIGHT_M / 2;
 
-  const ringGeo = new THREE.RingGeometry(0.008, 0.011, 24);
-  ringGeo.rotateX(-Math.PI / 2);
-  const ringMat = new THREE.MeshBasicMaterial({ color: 0x10b981, side: THREE.DoubleSide });
-  const ringMesh = new THREE.Mesh(ringGeo, ringMat);
-  ringMesh.position.y = 0.0015;
-  cursor.add(ringMesh);
-
-  // 2. Top-Left (NW) corner beacon
-  const pinNW = new THREE.Group();
-  pinNW.visible = false;
-  const postGeo = new THREE.CylinderGeometry(0.0025, 0.0025, 0.024, 12);
-  const postMat = new THREE.MeshBasicMaterial({ color: 0x10b981 });
-  const post = new THREE.Mesh(postGeo, postMat);
-  post.position.y = 0.012;
-  pinNW.add(post);
-
-  const pinBaseGeo = new THREE.RingGeometry(0.007, 0.011, 20);
-  pinBaseGeo.rotateX(-Math.PI / 2);
-  const pinBase = new THREE.Mesh(pinBaseGeo, postMat);
-  pinBase.position.y = 0.002;
-  pinNW.add(pinBase);
-
-  // 3. Unit A4 wireframe anchored at Top-Left (0, 0, 0) -> Bottom-Right (1, 0, A4_ASPECT)
-  const previewBox = new THREE.Group();
-  previewBox.visible = false;
-
-  const w = 1.0;
-  const h = A4_ASPECT;
   const borderPts = [
-    new THREE.Vector3(0, 0.002, 0),
-    new THREE.Vector3(w, 0.002, 0),
-    new THREE.Vector3(w, 0.002, h),
-    new THREE.Vector3(0, 0.002, h),
+    new THREE.Vector3(-hw, 0.001, -hh),
+    new THREE.Vector3(hw, 0.001, -hh),
+    new THREE.Vector3(hw, 0.001, hh),
+    new THREE.Vector3(-hw, 0.001, hh),
   ];
   const borderGeo = new THREE.BufferGeometry().setFromPoints(borderPts);
-  previewBox.add(new THREE.LineLoop(borderGeo, new THREE.LineBasicMaterial({ color: 0x10b981 })));
+  const borderMat = new THREE.LineBasicMaterial({ color: 0x38bdf8 });
+  group.add(new THREE.LineLoop(borderGeo, borderMat));
 
-  const b = 0.1;
+  const bLen = 0.032;
   const bracketVerts = [
-    0, 0.003, 0,  b, 0.003, 0,
-    0, 0.003, 0,  0, 0.003, b,
-    w, 0.003, 0,  w - b, 0.003, 0,
-    w, 0.003, 0,  w, 0.003, b,
-    0, 0.003, h,  b, 0.003, h,
-    0, 0.003, h,  0, 0.003, h - b,
-    w, 0.003, h,  w - b, 0.003, h,
-    w, 0.003, h,  w, 0.003, h - b,
+    -hw, 0.002, -hh,  -hw + bLen, 0.002, -hh,
+    -hw, 0.002, -hh,  -hw, 0.002, -hh + bLen,
+    hw, 0.002, -hh,   hw - bLen, 0.002, -hh,
+    hw, 0.002, -hh,   hw, 0.002, -hh + bLen,
+    -hw, 0.002, hh,   -hw + bLen, 0.002, hh,
+    -hw, 0.002, hh,   -hw, 0.002, hh - bLen,
+    hw, 0.002, hh,    hw - bLen, 0.002, hh,
+    hw, 0.002, hh,    hw, 0.002, hh - bLen,
+    -0.015, 0.002, 0,  0.015, 0.002, 0,
+    0, 0.002, -0.015,  0, 0.002, 0.015,
   ];
   const bracketGeo = new THREE.BufferGeometry();
   bracketGeo.setAttribute('position', new THREE.Float32BufferAttribute(bracketVerts, 3));
-  previewBox.add(new THREE.LineSegments(bracketGeo, new THREE.LineBasicMaterial({ color: 0x38bdf8 })));
+  const bracketMat = new THREE.LineBasicMaterial({ color: 0x10b981 });
+  group.add(new THREE.LineSegments(bracketGeo, bracketMat));
 
-  const fillGeo = new THREE.PlaneGeometry(w, h);
+  // Outline of the printed frame (where the corner blocks sit) so the fit can be checked by eye
+  const fw = FRAME_HALF_W * A4_WIDTH_M;
+  const fh = FRAME_HALF_H * A4_WIDTH_M;
+  const framePts = [
+    new THREE.Vector3(-fw, 0.0015, -fh),
+    new THREE.Vector3(fw, 0.0015, -fh),
+    new THREE.Vector3(fw, 0.0015, fh),
+    new THREE.Vector3(-fw, 0.0015, fh),
+  ];
+  group.add(new THREE.LineLoop(
+    new THREE.BufferGeometry().setFromPoints(framePts),
+    new THREE.LineBasicMaterial({ color: 0xfacc15 })
+  ));
+
+  const fillGeo = new THREE.PlaneGeometry(A4_WIDTH_M, A4_HEIGHT_M);
   fillGeo.rotateX(-Math.PI / 2);
-  fillGeo.translate(w / 2, 0.001, h / 2);
   const fillMat = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
     transparent: true,
-    opacity: 0.10,
+    opacity: 0.08,
     depthWrite: false,
   });
-  previewBox.add(new THREE.Mesh(fillGeo, fillMat));
+  group.add(new THREE.Mesh(fillGeo, fillMat));
 
-  return { cursor, pinNW, previewBox, fillMat };
+  return { group, fillMat };
 }
 
 async function boot() {
@@ -161,6 +143,7 @@ async function boot() {
   document.documentElement.style.background = 'transparent';
   document.body.style.background = 'transparent';
 
+  // Request landscape orientation lock inside the user gesture where supported
   try {
     if (screen.orientation?.lock) {
       await screen.orientation.lock('landscape').catch(() => {});
@@ -237,10 +220,10 @@ async function boot() {
     overlays.setLoadingProgress(100);
     hudRoot.classList.add('ar-active');
 
-    // Root anchor on the physical desk, scaled dynamically to exact printed paper width
+    // Root anchor on the physical desk, scaled so 1.0 board unit = 29.7 cm (A4 width)
     const xrAnchorGroup = new THREE.Group();
     xrAnchorGroup.visible = false;
-    xrAnchorGroup.scale.setScalar(DEFAULT_WIDTH_M);
+    xrAnchorGroup.scale.setScalar(A4_WIDTH_M);
     scene.add(xrAnchorGroup);
 
     // Rotate MindAR's vertical XY board flat onto the WebXR XZ desk (+Z becomes +Y up)
@@ -248,25 +231,13 @@ async function boot() {
     boardRoot.rotation.x = -Math.PI / 2;
     xrAnchorGroup.add(boardRoot);
 
-    const fitVisuals = buildCornerFitVisuals();
-    scene.add(fitVisuals.cursor);
-    scene.add(fitVisuals.pinNW);
-    scene.add(fitVisuals.previewBox);
+    const reticle = buildA4AlignmentReticle();
+    scene.add(reticle.group);
 
     const telemetryPill = document.getElementById('telemetry-pill');
-    const hudTopRight = document.getElementById('hud-top-right');
     const hudStatusEl = document.getElementById('hud-status');
     const pauseBtn = document.getElementById('pause-button');
     const realignBtn = document.getElementById('realign-button');
-
-    // Add a quick FINE-TUNE button next to RE-ALIGN for ±1° / ±1% micro-adjustments
-    const finetuneBtn = document.createElement('button');
-    finetuneBtn.id = 'finetune-button';
-    finetuneBtn.type = 'button';
-    finetuneBtn.textContent = 'ADJUST';
-    finetuneBtn.className = 'hud-pill-btn';
-    finetuneBtn.hidden = true;
-    hudTopRight.insertBefore(finetuneBtn, realignBtn);
 
     overlays.hide('loading');
     overlays.show('scanning');
@@ -274,178 +245,185 @@ async function boot() {
     const uiState = createStateMachine(onStateChange);
     uiState.boot(); // -> SCANNING
 
-    // Corner-fit state: 0 = picking NW (top-left), 1 = picking NE (top-right)
     let isAligning = true;
-    let alignStep = 0;
+    let isLocking = false;
     let hasValidHit = false;
     let lastHitTimestamp = -999;
-    let lastTapMs = 0;
-    let pointNW = null;
-    let lockedCenter = new THREE.Vector3();
-    let lockedBaseQuat = new THREE.Quaternion();
-    let lockedWidthM = DEFAULT_WIDTH_M;
-    let nudgeYawRad = 0;
-    let nudgeScaleMult = 1.0;
+    let manualYawOffset = 0;
     let xrWorldAnchor = null;
     let pendingAnchorPose = null;
     let firstPlacement = true;
 
-    // Bottom bar for 2-corner alignment
+    // ---- Corner-mark calibration ----
+    // WebXR on Chrome has no image detection (ARCore Augmented Images is not exposed), so the
+    // app cannot "find" the card by itself. Instead the player marks two opposite corner blocks;
+    // from those two 3D points we get the card's centre, rotation AND real print scale.
+    let calibrated = false;
+    let boardScale = A4_WIDTH_M;
+    let calibYaw = 0;
+    const calibPos = new THREE.Vector3();
+    const cornerMarks = [];
+    const hitHistory = [];
+    const latestHit = new THREE.Vector3();
+    let warnText = '';
+    let warnUntil = 0;
+
+    const markGeo = new THREE.SphereGeometry(0.005, 12, 8);
+    const markMat = new THREE.MeshBasicMaterial({ color: 0xfacc15, depthTest: false });
+    const markDots = [new THREE.Mesh(markGeo, markMat), new THREE.Mesh(markGeo, markMat)];
+    markDots.forEach((m) => { m.visible = false; m.renderOrder = 10; scene.add(m); });
+
+    // Aiming crosshair at screen centre (that is exactly where the viewer-space hit-test points).
+    // Lives in #xr-overlay (no safe-area padding) so it is truly centred.
+    const aimCross = document.createElement('div');
+    aimCross.id = 'aim-cross';
+    aimCross.style.cssText =
+      'position:absolute;left:50%;top:50%;width:30px;height:30px;margin:-15px 0 0 -15px;' +
+      'pointer-events:none;z-index:7;' +
+      'background:linear-gradient(#38bdf8,#38bdf8) center/2px 100% no-repeat,' +
+      'linear-gradient(#38bdf8,#38bdf8) center/100% 2px no-repeat;';
+    xrOverlay.appendChild(aimCross);
+
+    // Alignment control bar
     const alignControls = document.createElement('div');
     alignControls.id = 'align-controls';
 
-    const resetCornersBtn = document.createElement('button');
-    resetCornersBtn.type = 'button';
-    resetCornersBtn.textContent = 'RESET';
-    resetCornersBtn.className = 'overlay__btn overlay__btn--secondary';
-    resetCornersBtn.hidden = true;
-    resetCornersBtn.addEventListener('click', () => {
-      alignStep = 0;
-      pointNW = null;
-      fitVisuals.pinNW.visible = false;
-      fitVisuals.previewBox.visible = false;
-      resetCornersBtn.hidden = true;
-    });
-
-    const cornerActionBtn = document.createElement('button');
-    cornerActionBtn.id = 'place-board-btn';
-    cornerActionBtn.type = 'button';
-    cornerActionBtn.textContent = 'SCANNING DESK...';
-    cornerActionBtn.className = 'overlay__btn';
-    cornerActionBtn.disabled = true;
-    cornerActionBtn.style.opacity = '0.6';
-
-    alignControls.appendChild(resetCornersBtn);
-    alignControls.appendChild(cornerActionBtn);
-    hudRoot.appendChild(alignControls);
-
-    // Floating micro-nudge strip (shown when user taps ADJUST after locking)
-    const nudgeBar = document.createElement('div');
-    nudgeBar.id = 'nudge-bar';
-    nudgeBar.hidden = true;
-    nudgeBar.style.cssText =
-      'position:absolute; top:calc(56px + env(safe-area-inset-top)); right:calc(12px + env(safe-area-inset-right));' +
-      'display:flex; gap:6px; background:rgba(12,18,26,0.92); padding:6px; border-radius:8px;' +
-      'border:1px solid rgba(56,189,248,0.45); pointer-events:auto; z-index:12;';
-
-    const upVec = new THREE.Vector3(0, 1, 0);
-    const nudgeQuat = new THREE.Quaternion();
-
-    function applyAnchorTransform() {
-      xrAnchorGroup.position.copy(lockedCenter);
-      xrAnchorGroup.quaternion.copy(lockedBaseQuat);
-      if (nudgeYawRad !== 0) {
-        nudgeQuat.setFromAxisAngle(upVec, nudgeYawRad);
-        xrAnchorGroup.quaternion.multiply(nudgeQuat);
-      }
-      xrAnchorGroup.scale.setScalar(lockedWidthM * nudgeScaleMult);
-    }
-
-    function makeNudgeBtn(label, onClick) {
+    function makeAlignBtn(id, text, secondary) {
       const b = document.createElement('button');
+      b.id = id;
       b.type = 'button';
-      b.textContent = label;
-      b.className = 'hud-pill-btn';
-      b.style.minWidth = '42px';
-      b.style.minHeight = '36px';
-      b.style.padding = '0 8px';
-      b.addEventListener('click', onClick);
+      b.textContent = text;
+      b.className = 'overlay__btn' + (secondary ? ' overlay__btn--secondary' : '');
       return b;
     }
+    const redoBtn = makeAlignBtn('redo-corners-btn', 'REDO', true);
+    const rotLeftBtn = makeAlignBtn('rotate-left-btn', '\u21BA 1\u00B0', true);
+    const rotRightBtn = makeAlignBtn('rotate-right-btn', '\u21BB 1\u00B0', true);
+    const placeBtn = makeAlignBtn('place-board-btn', 'SCANNING SURFACE...', false);
+    placeBtn.disabled = true;
+    placeBtn.style.opacity = '0.6';
 
-    nudgeBar.appendChild(makeNudgeBtn('↺1°', () => { nudgeYawRad += Math.PI / 180; applyAnchorTransform(); }));
-    nudgeBar.appendChild(makeNudgeBtn('↻1°', () => { nudgeYawRad -= Math.PI / 180; applyAnchorTransform(); }));
-    nudgeBar.appendChild(makeNudgeBtn('−1%', () => { nudgeScaleMult = Math.max(0.75, nudgeScaleMult - 0.01); applyAnchorTransform(); }));
-    nudgeBar.appendChild(makeNudgeBtn('+1%', () => { nudgeScaleMult = Math.min(1.25, nudgeScaleMult + 0.01); applyAnchorTransform(); }));
-    nudgeBar.appendChild(makeNudgeBtn('OK', () => { nudgeBar.hidden = true; }));
-    hudRoot.appendChild(nudgeBar);
+    alignControls.append(redoBtn, rotLeftBtn, rotRightBtn, placeBtn);
+    hudRoot.appendChild(alignControls);
 
-    finetuneBtn.addEventListener('click', () => {
-      nudgeBar.hidden = !nudgeBar.hidden;
-    });
+    function placeLabel() {
+      if (calibrated) return 'LOCK BOARD';
+      return cornerMarks.length === 0 ? 'MARK \u25B2 CORNER' : 'MARK QR CORNER';
+    }
+    function pillLabel() {
+      if (calibrated) return 'CHECK FIT // NUDGE OR LOCK';
+      return cornerMarks.length === 0
+        ? 'AIM + AT OUTER CORNER OF \u25B2 BLOCK'
+        : 'AIM + AT OUTER CORNER OF QR BLOCK';
+    }
+    function setAlignText(btnText, pillText) {
+      if (placeBtn.textContent !== btnText) placeBtn.textContent = btnText;
+      const t = elapsedSec < warnUntil ? warnText : pillText;
+      if (telemetryPill.textContent !== t) telemetryPill.textContent = t;
+    }
+    function refreshAlignUi() {
+      const marks = cornerMarks.length;
+      rotLeftBtn.hidden = !calibrated;
+      rotRightBtn.hidden = !calibrated;
+      redoBtn.hidden = marks === 0 && !calibrated;
+      aimCross.hidden = calibrated || !isAligning;
+      markDots[0].visible = isAligning && marks > 0;
+      markDots[1].visible = isAligning && marks > 1;
+    }
+
+    // Average the hits from just BEFORE the tap so pressing the button doesn't move the mark
+    function sampleHit() {
+      const out = new THREE.Vector3();
+      let n = 0;
+      for (const h of hitHistory) {
+        const age = elapsedSec - h.t;
+        if (age >= MARK_SAMPLE_MIN_AGE && age <= MARK_SAMPLE_MAX_AGE) { out.add(h.pos); n++; }
+      }
+      return n === 0 ? latestHit.clone() : out.multiplyScalar(1 / n);
+    }
+
+    function computeCalibration() {
+      const [p1, p2] = cornerMarks;      // p1 = triangle-block corner, p2 = QR-block corner
+      const dx = p2.x - p1.x;
+      const dz = p2.z - p1.z;
+      const scale = Math.hypot(dx, dz) / (2 * Math.hypot(FRAME_HALF_W, FRAME_HALF_H));
+      // Printed at roughly A4 size => scale should be near 0.297 m per board unit.
+      if (scale < A4_WIDTH_M * 0.75 || scale > A4_WIDTH_M * 1.15) {
+        cornerMarks.length = 0;
+        warnText = 'MARKS DO NOT MATCH CARD SIZE // TRY AGAIN';
+        warnUntil = elapsedSec + 3;
+        return;
+      }
+      boardScale = scale;
+      // Rotation about Y that turns the card's local diagonal into the measured one
+      calibYaw = Math.atan2(FRAME_HALF_H, FRAME_HALF_W) - Math.atan2(dz, dx);
+      calibPos.set((p1.x + p2.x) / 2, (p1.y + p2.y) / 2, (p1.z + p2.z) / 2);
+      manualYawOffset = 0;
+      calibrated = true;
+      placeBtn.disabled = false;
+      placeBtn.style.opacity = '1';
+    }
+
+    function resetCornerMarks() {
+      cornerMarks.length = 0;
+      calibrated = false;
+      manualYawOffset = 0;
+      reticle.group.visible = false;
+      refreshAlignUi();
+    }
+
+    function onPlaceButton() {
+      if (!isAligning) return;
+      if (calibrated) { lockBoardToSurface(); return; }
+      if (!hasValidHit) return;
+      const mark = sampleHit();
+      cornerMarks.push(mark);
+      markDots[cornerMarks.length - 1].position.copy(mark);
+      if (cornerMarks.length === 2) computeCalibration();
+      refreshAlignUi();
+    }
+
+    rotLeftBtn.addEventListener('click', () => { manualYawOffset += Math.PI / 180; });
+    rotRightBtn.addEventListener('click', () => { manualYawOffset -= Math.PI / 180; });
+    redoBtn.addEventListener('click', resetCornerMarks);
+    refreshAlignUi(); // initial state: crosshair on, REDO/nudge buttons hidden
 
     function setAlignmentMode(active) {
       isAligning = active;
-      alignStep = 0;
-      pointNW = null;
-      nudgeBar.hidden = true;
-
-      fitVisuals.cursor.visible = active && hasValidHit;
-      fitVisuals.pinNW.visible = false;
-      fitVisuals.previewBox.visible = false;
-
+      isLocking = false;
       alignControls.hidden = !active;
-      resetCornersBtn.hidden = true;
       realignBtn.hidden = active || firstPlacement;
-      finetuneBtn.hidden = active || firstPlacement;
-
       if (active) {
-        telemetryPill.textContent = 'STEP 1/2 // TOP-LEFT';
+        resetCornerMarks();
         if (!hasValidHit) overlays.show('scanning');
       } else {
+        reticle.group.visible = false;
         overlays.hide('scanning');
         telemetryPill.textContent = 'ARCORE // LOCKED';
       }
+      refreshAlignUi();
     }
 
-    function handleCornerTap() {
-      if (!isAligning || !hasValidHit) return;
-      const now = performance.now();
-      if (now - lastTapMs < 260) return; // debounce accidental double-fire
-      lastTapMs = now;
+    function lockBoardToSurface() {
+      if (!isAligning || !calibrated || isLocking) return;
+      isLocking = true;
 
-      if (alignStep === 0) {
-        // Step 1: Lock Top-Left (NW) corner of the A4 border
-        pointNW = fitVisuals.cursor.position.clone();
-        fitVisuals.pinNW.position.copy(pointNW);
-        fitVisuals.pinNW.visible = true;
-        fitVisuals.previewBox.visible = true;
-        resetCornersBtn.hidden = false;
-        alignStep = 1;
-        cornerActionBtn.textContent = '2/2: TAP TOP-RIGHT (NE)';
-        telemetryPill.textContent = 'STEP 2/2 // TOP-RIGHT';
-        return;
-      }
-
-      // Step 2: Lock Top-Right (NE) corner and compute exact scale, angle, and center
-      const pointNE = fitVisuals.cursor.position.clone();
-      pointNE.y = pointNW.y; // Keep level on the tabletop plane
-
-      const topEdge = new THREE.Vector3().subVectors(pointNE, pointNW);
-      const widthM = topEdge.length();
-
-      if (widthM < MIN_WIDTH_M || widthM > MAX_WIDTH_M) {
-        cornerActionBtn.textContent = widthM < MIN_WIDTH_M
-          ? 'TOO CLOSE — AIM AT TOP-RIGHT'
-          : 'TOO WIDE — AIM AT TOP-RIGHT';
-        return;
-      }
-
+      // Release prior anchor if re-aligning
       if (xrWorldAnchor) {
         try { xrWorldAnchor.delete(); } catch (_) {}
         xrWorldAnchor = null;
       }
 
-      const rightVec = topEdge.normalize();
-      const backVec = new THREE.Vector3().crossVectors(rightVec, upVec).normalize();
-      const rotMat = new THREE.Matrix4().makeBasis(rightVec, upVec, backVec);
-
-      const heightM = widthM * A4_ASPECT;
-      lockedCenter
-        .copy(pointNW)
-        .addScaledVector(rightVec, widthM * 0.5)
-        .addScaledVector(backVec, heightM * 0.5);
-      lockedBaseQuat.setFromRotationMatrix(rotMat);
-      lockedWidthM = widthM;
-      nudgeYawRad = 0;
-      nudgeScaleMult = 1.0;
-
-      applyAnchorTransform();
+      // Snap board to the calibrated card pose (+ any manual nudge) and the measured print scale
+      xrAnchorGroup.position.copy(reticle.group.position);
+      xrAnchorGroup.quaternion.copy(reticle.group.quaternion);
+      xrAnchorGroup.scale.setScalar(boardScale);
       xrAnchorGroup.visible = true;
 
+      // Queue hardware XRAnchor creation inside the next active XRFrame
       pendingAnchorPose = {
-        pos: lockedCenter.clone(),
-        quat: lockedBaseQuat.clone(),
+        pos: reticle.group.position.clone(),
+        quat: reticle.group.quaternion.clone(),
       };
 
       setAlignmentMode(false);
@@ -453,7 +431,6 @@ async function boot() {
       if (firstPlacement) {
         firstPlacement = false;
         realignBtn.hidden = false;
-        finetuneBtn.hidden = false;
         uiState.onTargetFoundFirstTime();
         loadLevel(0);
       } else if (uiState.current === States.PAUSED_USER) {
@@ -461,13 +438,9 @@ async function boot() {
       }
     }
 
-    cornerActionBtn.addEventListener('click', handleCornerTap);
+    placeBtn.addEventListener('click', onPlaceButton);
 
-    session.addEventListener('select', () => {
-      if (isAligning && hasValidHit) {
-        handleCornerTap();
-      }
-    });
+    // Tap-anywhere-to-lock was removed: while fine-checking the fit, a stray tap would lock it.
 
     realignBtn.addEventListener('click', () => {
       if (uiState.current === States.PLAYING) {
@@ -609,7 +582,7 @@ async function boot() {
     const telemetry = buildTelemetry(hudRoot, telemetryPill);
     const xrTelemetryMeta = {
       filterMinCF: 'ARCore',
-      filterBeta: '2-Corner',
+      filterBeta: 'SLAM',
       warmupTolerance: 0,
       missTolerance: 0,
     };
@@ -626,9 +599,7 @@ async function boot() {
       }
     }
 
-    const hitPos = new THREE.Vector3();
-    const previewEdge = new THREE.Vector3();
-    const previewRotMat = new THREE.Matrix4();
+    const upVec = new THREE.Vector3(0, 1, 0);
 
     function updateWebXRTracking(xrFrame, elapsedSec) {
       if (!xrFrame) return;
@@ -650,34 +621,47 @@ async function boot() {
                 try { anchor.delete(); } catch (_) {}
               }
             }).catch((err) => {
-              console.warn('[AEGIS-AR] XRAnchor fallback to local space:', err);
+              console.warn('[AEGIS-AR] XRAnchor creation fallback to local space:', err);
             });
-          } catch (_) {}
+          } catch (err) {
+            console.warn('[AEGIS-AR] XRRigidTransform fallback:', err);
+          }
         }
       }
 
-      // 1. Track locked ARCore world anchor (preserving user micro-nudges)
+      // 1. Track locked ARCore world anchor pose
       if (!isAligning && xrWorldAnchor) {
         const anchorPose = xrFrame.getPose(xrWorldAnchor.anchorSpace, localRefSpace);
         if (anchorPose) {
-          lockedCenter.set(
+          xrAnchorGroup.position.set(
             anchorPose.transform.position.x,
             anchorPose.transform.position.y,
             anchorPose.transform.position.z
           );
-          lockedBaseQuat.set(
+          xrAnchorGroup.quaternion.set(
             anchorPose.transform.orientation.x,
             anchorPose.transform.orientation.y,
             anchorPose.transform.orientation.z,
             anchorPose.transform.orientation.w
           );
-          applyAnchorTransform();
         }
         return;
       }
 
-      // 2. While aligning, update the tabletop aim cursor & live A4 stretch preview
+      // 2. While aligning
       if (isAligning) {
+        // Calibrated: pose comes from the two corner marks, not from live hit-testing
+        if (calibrated) {
+          reticle.group.position.copy(calibPos);
+          reticle.group.quaternion.setFromAxisAngle(upVec, calibYaw + manualYawOffset);
+          reticle.group.scale.setScalar(boardScale / A4_WIDTH_M);
+          reticle.group.visible = true;
+          reticle.fillMat.opacity = 0.06 + 0.04 * Math.sin(elapsedSec * 4);
+          setAlignText(placeLabel(), pillLabel());
+          return;
+        }
+
+        reticle.group.visible = false;
         const hitResults = xrFrame.getHitTestResults(hitTestSource);
         if (hitResults.length > 0) {
           const pose = hitResults[0].getPose(localRefSpace);
@@ -685,53 +669,22 @@ async function boot() {
             const firstHit = !hasValidHit;
             hasValidHit = true;
             lastHitTimestamp = elapsedSec;
-
-            hitPos.set(
+            latestHit.set(
               pose.transform.position.x,
               pose.transform.position.y,
               pose.transform.position.z
             );
-            if (alignStep === 1 && pointNW) {
-              hitPos.y = pointNW.y; // lock cursor to the same tabletop elevation as NW
-            }
-
-            if (firstHit) {
-              overlays.hide('scanning');
-              fitVisuals.cursor.position.copy(hitPos);
-            } else {
-              fitVisuals.cursor.position.lerp(hitPos, 0.45);
-            }
-            fitVisuals.cursor.visible = true;
-
-            if (alignStep === 0) {
-              cornerActionBtn.disabled = false;
-              cornerActionBtn.style.opacity = '1';
-              cornerActionBtn.textContent = '1/2: TAP TOP-LEFT (NW)';
-              telemetryPill.textContent = 'STEP 1/2 // TOP-LEFT';
-            } else if (alignStep === 1 && pointNW) {
-              // Stretch the A4 wireframe live between pinned NW and cursor NE
-              previewEdge.subVectors(fitVisuals.cursor.position, pointNW);
-              const liveWidth = previewEdge.length();
-              if (liveWidth > 0.02) {
-                const rightVec = previewEdge.normalize();
-                const backVec = new THREE.Vector3().crossVectors(rightVec, upVec).normalize();
-                previewRotMat.makeBasis(rightVec, upVec, backVec);
-
-                fitVisuals.previewBox.position.copy(pointNW);
-                fitVisuals.previewBox.quaternion.setFromRotationMatrix(previewRotMat);
-                fitVisuals.previewBox.scale.setScalar(liveWidth);
-                fitVisuals.previewBox.visible = true;
-                fitVisuals.fillMat.opacity = 0.08 + 0.04 * Math.sin(elapsedSec * 5);
-              }
-              cornerActionBtn.disabled = false;
-              cornerActionBtn.style.opacity = '1';
-              cornerActionBtn.textContent = '2/2: TAP TOP-RIGHT (NE)';
-              telemetryPill.textContent = 'STEP 2/2 // TOP-RIGHT';
-            }
+            hitHistory.push({ t: elapsedSec, pos: latestHit.clone() });
+            while (hitHistory.length && elapsedSec - hitHistory[0].t > 0.6) hitHistory.shift();
+            if (firstHit) overlays.hide('scanning');
+            placeBtn.disabled = false;
+            placeBtn.style.opacity = '1';
+            setAlignText(placeLabel(), pillLabel());
             return;
           }
         }
 
+        // Keep the aim valid during short hit-test blips (< 450 ms)
         if (hasValidHit && (elapsedSec - lastHitTimestamp) < HIT_GRACE_SEC) {
           return;
         }
@@ -740,11 +693,10 @@ async function boot() {
           overlays.show('scanning');
         }
         hasValidHit = false;
-        fitVisuals.cursor.visible = false;
-        cornerActionBtn.disabled = true;
-        cornerActionBtn.style.opacity = '0.6';
-        cornerActionBtn.textContent = 'SCANNING DESK...';
-        telemetryPill.textContent = 'ARCORE // SCANNING';
+        hitHistory.length = 0;
+        placeBtn.disabled = true;
+        placeBtn.style.opacity = '0.6';
+        setAlignText('SCANNING SURFACE...', 'ARCORE // SCANNING');
       }
     }
 
