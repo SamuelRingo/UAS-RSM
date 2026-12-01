@@ -34,12 +34,38 @@
     </div>
   </div>
 
-  <!-- Camera + WebXR + Audio must start from a direct user gesture -->
-  <button id="start-button" style="position:absolute; inset:0; margin:auto; width:180px; height:56px;
-    font-size:15px; font-weight:800; letter-spacing:0.06em; border:none; border-radius:10px;
-    background:#38bdf8; color:#0b1118; z-index:20;">
-    START AR
-  </button>
+  <!-- Priority 2: Tactical mission briefing Start Screen (hidden once LAUNCH AR is tapped) -->
+  <main id="start-screen">
+    <section class="start-card" aria-labelledby="start-title">
+      <div class="start-card__eyebrow">WEBXR SPATIAL TABLETOP // UAS RSM</div>
+      <h1 id="start-title" class="start-card__title">AEGIS-AR</h1>
+      <p class="start-card__subtitle">
+        Real-time tactical tower defense anchored onto your printed A4 schematic.
+      </p>
+
+      <div class="start-steps">
+        <div class="start-step">
+          <span class="start-step__num">01</span>
+          <span class="start-step__text">Hold phone in <strong>landscape</strong> over your printed A4 map.</span>
+        </div>
+        <div class="start-step">
+          <span class="start-step__num">02</span>
+          <span class="start-step__text">Aim <strong>+</strong> and mark the <strong>▲</strong> and <strong>QR</strong> corners to fit.</span>
+        </div>
+        <div class="start-step">
+          <span class="start-step__num">03</span>
+          <span class="start-step__text">Deploy &amp; hot-swap <strong>PULSE</strong>, <strong>CRYO</strong>, and <strong>CANNON</strong>.</span>
+        </div>
+      </div>
+
+      <div class="start-card__footer">
+        <span class="start-card__req">REQUIRES ANDROID CHROME + ARCORE</span>
+        <button id="start-button" type="button" class="overlay__btn start-card__cta">
+          LAUNCH AR
+        </button>
+      </div>
+    </section>
+  </main>
 
   <script type="module" src="src/main.js"></script>
 </body>

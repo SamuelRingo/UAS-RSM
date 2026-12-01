@@ -1,14 +1,9 @@
 /**
- * AEGIS-AR string dictionary (Blueprint v2.2 §8: "Strings live in one
- * dictionary so localization is possible later.")
- *
- * Every user-facing string in the app should be pulled from here, not
- * hardcoded inline in overlays.js/dock.js/onboarding.js/main.js. This is the
- * ONE file a future localization pass needs to touch.
+ * AEGIS-AR string dictionary (Blueprint v2.2 §8).
  */
 export const STRINGS = {
-  loading: 'Loading AEGIS-AR…',
-  scanningTitle: 'Point the camera at the printed schematic and hold steady',
+  loading: 'Initializing WebXR & ARCore…',
+  scanningTitle: 'Point the camera at your desk surface and move slightly',
   relockTitle: 'RELOCK ON BOARD',
   pausedTitle: 'PAUSED',
   pausedResume: 'RESUME',
@@ -20,17 +15,32 @@ export const STRINGS = {
   campaignReplay: 'REPLAY FROM LVL 01',
   gameoverTitle: 'CORE BREACHED',
   gameoverRetry: 'RETRY',
-  statusScanning: 'TARGET-00 // SCANNING',
-  statusLocked: 'TARGET-00 // LOCKED',
+  statusScanning: 'ARCORE // SCANNING',
+  statusLocked: 'ARCORE // LOCKED',
   hudStatus: (id, hearts, remaining, total) => `LVL 0${id} · ♥ ${hearts}/3 · ${remaining}/${total}`,
-  compatibilityTitle: 'BROWSER NOT SUPPORTED',
-  compatibilityBody: 'Open this link in Chrome or Safari — not an in-app browser (chat apps often block camera access).',
-  insecureContextBody: 'Camera access requires HTTPS. Open this page over a secure connection.',
+
+  // Platform & browser diagnostics (Priority 1)
+  compatibilityTitle: 'WEBXR AR NOT AVAILABLE',
+  compatibilityBody: 'AEGIS-AR requires Google Chrome on an ARCore-supported Android phone.',
+  inAppBrowserTitle: 'IN-APP BROWSER BLOCKED',
+  inAppBrowserBody: 'Chat and social apps block WebXR camera access. Tap the browser menu (⋮) and choose "Open in Chrome" on Android.',
+  insecureContextTitle: 'HTTPS CONNECTION REQUIRED',
+  insecureContextBody: 'WebXR AR only runs over a secure HTTPS connection. Open the GitHub Pages HTTPS link in Google Chrome on Android.',
+  unsupportedDesktopTitle: 'DESKTOP BROWSER NOT SUPPORTED',
+  unsupportedDesktopBody: 'PC and Mac browsers (Firefox, Chrome, Edge) do not support mobile ARCore tracking. Open this link in Google Chrome on an Android phone.',
+  unsupportedIosTitle: 'IOS / IPADOS NOT SUPPORTED',
+  unsupportedIosBody: 'Apple iOS and iPadOS browsers do not support WebXR immersive-ar. Open this link in Google Chrome on an ARCore-supported Android phone.',
+  unsupportedFirefoxTitle: 'FIREFOX NOT SUPPORTED',
+  unsupportedFirefoxBody: 'Firefox does not support WebXR immersive-ar on Android or desktop. Open this link in Google Chrome on an ARCore-supported Android phone.',
+  arCoreUnavailableTitle: 'ARCORE NOT SUPPORTED',
+  arCoreUnavailableBody: 'This Android device or Chrome version does not support WebXR AR. Make sure Google Chrome and "Google Play Services for AR" are installed and updated.',
+  fallbackMvpLabel: 'OPEN MARKER MVP BACKUP',
+
   contextLostBody: 'Graphics context was lost. Reload the page to restart.',
   permissionTitle: 'CAMERA ACCESS NEEDED',
-  permissionBody: 'Allow camera access in your browser settings, then reload.',
+  permissionBody: 'Allow camera access for Chrome in your Android settings, then reload.',
   arLoadErrorTitle: 'COULD NOT START AR',
-  arLoadErrorBody: 'The camera started, but the target image (targets.mind) failed to load or compile. Check that assets/targets.mind exists and the path is correct — see the browser console for the exact error.',
+  arLoadErrorBody: 'WebXR session failed to initialize. Check that ARCore is enabled and reload.',
   startWave: 'START WAVE',
   padLabel: (padId) => `P${padId + 1}`,
   padStatusEmpty: 'EMPTY',

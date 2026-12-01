@@ -1,10 +1,8 @@
 /**
- * AEGIS-AR HUD styling — Landscape WebXR Edition.
+ * AEGIS-AR HUD & Start Screen styling — Landscape WebXR Edition.
  */
 
 * { box-sizing: border-box; }
-
-#start-button { z-index: 20; }
 
 html {
   margin: 0;
@@ -40,6 +38,130 @@ body {
   height: 100dvh;
   pointer-events: none;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+/* ---------- Start Screen (Priority 2) ---------- */
+
+#start-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(14px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+           max(14px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  background:
+    radial-gradient(circle at 50% 20%, rgba(56, 189, 248, 0.14), transparent 60%),
+    linear-gradient(180deg, #070b12 0%, #0b1320 100%);
+  color: #e8f1fa;
+}
+
+.start-card {
+  width: 100%;
+  max-width: 540px;
+  max-height: 92dvh;
+  padding: 20px 22px;
+  border-radius: 14px;
+  background: rgba(14, 21, 32, 0.94);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
+}
+
+.start-card__eyebrow {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: #38bdf8;
+  margin-bottom: 4px;
+}
+
+.start-card__title {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #f8fafc;
+}
+
+.start-card__subtitle {
+  margin: 6px 0 14px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: #9fb4ca;
+}
+
+.start-steps {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.start-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(24, 35, 51, 0.75);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 12px;
+  line-height: 1.35;
+  color: #dbe8f6;
+}
+
+.start-step__num {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(56, 189, 248, 0.16);
+  color: #38bdf8;
+  font-weight: 800;
+  font-size: 11px;
+}
+
+.start-card__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.start-card__req {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: #10b981;
+}
+
+.start-card__cta {
+  margin-top: 0 !important;
+  padding: 0 24px !important;
+  font-size: 14px !important;
+  font-weight: 800 !important;
+  letter-spacing: 0.06em;
+}
+
+@media (orientation: landscape) {
+  .start-card {
+    max-width: 640px;
+    padding: 14px 20px;
+  }
+  .start-card__title { font-size: 24px; }
+  .start-card__subtitle { margin: 4px 0 10px; font-size: 12px; }
+  .start-steps {
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .start-step {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    padding: 8px;
+  }
 }
 
 /* ---------- Portrait-to-Landscape Hint Banner ---------- */
@@ -208,14 +330,19 @@ body {
 }
 [hidden],
 .overlay[hidden],
+#start-screen[hidden],
 #start-button[hidden],
-#align-controls[hidden] { display: none !important; }
+#align-controls[hidden],
+#dock[hidden],
+#prep-start-btn[hidden],
+.onboarding-layer[hidden] { display: none !important; }
 
 .overlay--scanning { background: transparent; pointer-events: none; }
 .overlay--relock   { background: rgba(5, 8, 12, 0.45); }
-.overlay__panel { max-width: 360px; padding: 16px 20px; }
+.overlay__panel { max-width: 380px; padding: 16px 20px; }
 .overlay__panel--alert .overlay__title { color: #f87171; }
 .overlay__title { font-size: 20px; font-weight: 800; margin: 0 0 8px; }
+.overlay__body { font-size: 13px; line-height: 1.45; color: #cbd5e1; margin: 0; }
 .overlay__countdown { font-size: 44px; font-weight: 800; margin-top: 10px; }
 .overlay__bestrun { font-size: 13px; opacity: 0.85; margin-top: 4px; }
 .overlay__actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
